@@ -18,13 +18,23 @@ const CATEGORIES: { value: CashFlowCategory; label: string }[] = [
 
 type FlowWithEmployee = CashFlow & { employees?: { nama: string } | null }
 
+function localDateStr(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function monthStartLocal() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`
+}
+
 export function CashFlowPage() {
   const { profile } = useAuthContext()
-  const { outletId, isSuperAdmin } = useOutlet()
+  const { outletId, isSuperAdmin, loading: outletLoading } = useOutlet()
   const [flows, setFlows] = useState<CashFlow[]>([])
   const [loading, setLoading] = useState(true)
-  const [fromDate, setFromDate] = useState(new Date().toISOString().slice(0, 10))
-  const [toDate, setToDate] = useState(new Date().toISOString().slice(0, 10))
+  const [fetchError, setFetchError] = useState<string | null>(null)
+  const [fromDate, setFromDate] = useState(monthStartLocal)
+  const [toDate, setToDate] = useState(() => localDateStr())
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({ type: 'in' as 'in' | 'out', category: 'lainnya' as CashFlowCategory, amount: '', description: '', employee_id: '' })
   const [employees, setEmployees] = useState<Employee[]>([])
@@ -43,14 +53,35 @@ export function CashFlowPage() {
 
   async function fetchFlows() {
     if (!outletId) return
-    const { data } = await supabase
+    setLoading(true)
+    setFetchError(null)
+    const start = `${fromDate}T00:00:00`
+    const end = `${toDate}T23:59:59.999`
+    const base = supabase
       .from('cash_flows')
       .select('*, employees(nama)')
       .eq('outlet_id', outletId)
-      .gte('created_at', fromDate)
-      .lte('created_at', toDate + 'T23:59:59')
+      .gte('created_at', start)
+      .lte('created_at', end)
       .order('created_at', { ascending: false })
-    setFlows((data as FlowWithEmployee[]) ?? [])
+    const { data, error } = await base
+    if (error) {
+      const { data: fallback, error: err2 } = await supabase
+        .from('cash_flows')
+        .select('*')
+        .eq('outlet_id', outletId)
+        .gte('created_at', start)
+        .lte('created_at', end)
+        .order('created_at', { ascending: false })
+      if (err2) {
+        setFetchError(err2.message)
+        setFlows([])
+      } else {
+        setFlows((fallback as FlowWithEmployee[]) ?? [])
+      }
+    } else {
+      setFlows((data as FlowWithEmployee[]) ?? [])
+    }
     setLoading(false)
   }
 
@@ -83,11 +114,20 @@ export function CashFlowPage() {
   const totalOut = flows.filter((f) => f.type === 'out').reduce((s, f) => s + Number(f.amount), 0)
   const balance = totalIn - totalOut
 
-  if (!outletId) return (
+  if (outletLoading) return <div>Memuat...</div>
+  if (!outletId && !isSuperAdmin) return (
     <div className="card">
       <p className="font-medium text-gray-900 dark:text-white">Outlet belum diatur</p>
       <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
-        Super admin: pilih outlet di dropdown di header. Karyawan/manager: minta admin mengaitkan karyawan ke outlet di menu Karyawan → Edit.
+        Minta admin/manager buka menu <strong>Karyawan</strong> → Edit → pastikan <strong>Outlet</strong> terisi lalu simpan.
+      </p>
+    </div>
+  )
+  if (!outletId) return (
+    <div className="card">
+      <p className="font-medium text-gray-900 dark:text-white">Pilih outlet</p>
+      <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+        Gunakan dropdown <strong>Outlet</strong> di header untuk melihat arus kas outlet tersebut.
       </p>
     </div>
   )
@@ -162,6 +202,9 @@ export function CashFlowPage() {
           </div>
         </form>
       )}
+      {fetchError && (
+        <p className="mt-4 text-sm text-red-600">Gagal memuat data: {fetchError}</p>
+      )}
       <div className="card mt-4 overflow-x-auto">
         <table className="w-full">
           <thead>
@@ -175,6 +218,13 @@ export function CashFlowPage() {
             </tr>
           </thead>
           <tbody>
+            {flows.length === 0 && (
+              <tr>
+                <td colSpan={6} className="py-6 text-center text-gray-500">
+                  Tidak ada arus kas pada periode {fromDate} s/d {toDate}. Ubah rentang tanggal atau tambah pemasukan/pengeluaran.
+                </td>
+              </tr>
+            )}
             {flows.map((f) => (
               <tr key={f.id} className="border-b border-gray-100 dark:border-gray-700">
                 <td className="py-2">{new Date(f.created_at).toLocaleString('id-ID')}</td>

@@ -42,7 +42,7 @@ export function POSPage() {
       supabase.from('employees').select('*').eq('outlet_id', outletId).eq('is_active', true).order('nama').then(({ data }) => setStaffForTip((data as Employee[]) ?? []))
     }
     if (profile?.employee_id) {
-      const today = new Date().toISOString().slice(0, 10)
+      const today = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`
       supabase.from('shifts').select('id').eq('employee_id', profile.employee_id).eq('date', today).eq('status', 'open').maybeSingle().then(({ data }) => setCurrentShiftId(data?.id ?? null))
     }
   }, [outletId, profile?.employee_id, isBarbershop])
