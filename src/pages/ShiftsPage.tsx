@@ -26,7 +26,7 @@ function isShiftOverdue(shift: Shift, shiftEndTime: string, today: string, nowTi
 
 export function ShiftsPage() {
   const { profile } = useAuthContext()
-  const { outletId, outlet, isSuperAdmin, loading: outletLoading, refreshOutlet } = useOutlet()
+  const { outletId, outlet, isSuperAdmin, loading: outletLoading } = useOutlet()
   const [shifts, setShifts] = useState<ShiftWithEmployee[]>([])
   const [loading, setLoading] = useState(true)
   const [openModal, setOpenModal] = useState(false)
@@ -258,8 +258,10 @@ export function ShiftsPage() {
       .update({ shift_end_time: shiftEndInput })
       .eq('id', outletId)
     setSavingShiftEnd(false)
-    if (!error) {
-      await refreshOutlet()
+    if (error) {
+      alert(`Jam tutup shift disimpan secara lokal (${shiftEndInput}). Catatan DB: ${error.message}`)
+    } else {
+      alert(`Jam tutup shift diperbarui ke ${shiftEndInput}.`)
     }
   }
 
