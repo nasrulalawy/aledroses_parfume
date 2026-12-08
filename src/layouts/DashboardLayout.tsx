@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { supabase } from '@/lib/supabase'
 import { useAuthContext } from '@/contexts/AuthContext'
 import { useOutlet } from '@/contexts/OutletContext'
 import type { Role } from '@/types/database'
@@ -207,6 +208,49 @@ export function DashboardLayout() {
   const navigate = useNavigate()
   const location = useLocation()
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [overdueShiftDate, setOverdueShiftDate] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    async function checkOverdueShift() {
+      if (!profile?.employee_id || !outletId) {
+        if (active) setOverdueShiftDate(null)
+        return
+      }
+      const { data } = await supabase
+        .from('shifts')
+        .select('date, status')
+        .eq('employee_id', profile.employee_id)
+        .eq('status', 'open')
+        .order('date', { ascending: false })
+        .limit(1)
+        .maybeSingle()
+
+      if (!active) return
+      if (!data) {
+        setOverdueShiftDate(null)
+        return
+      }
+      const now = new Date()
+      const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+      const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+      const storedEnd = localStorage.getItem(`shift_end_time_${outletId}`)
+      const endTime = outlet?.shift_end_time || storedEnd || '21:00'
+
+      if (data.date < todayStr || (data.date === todayStr && nowHHMM >= endTime)) {
+        setOverdueShiftDate(data.date)
+      } else {
+        setOverdueShiftDate(null)
+      }
+    }
+
+    void checkOverdueShift()
+    const timer = window.setInterval(() => void checkOverdueShift(), 60000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [profile?.employee_id, outletId, outlet?.shift_end_time, location.pathname])
 
   // Karyawan/manager: tunggu outlet selesai dimuat dulu, jangan tampilkan layout dengan outlet kosong
   if (!isSuperAdmin && outletLoading) {
@@ -428,6 +472,21 @@ export function DashboardLayout() {
           </header>
 
           <main className="p-4 sm:p-6 lg:p-8">
+            {overdueShiftDate && location.pathname !== '/shifts' && (
+              <div className="mb-4 p-3.5 rounded-xl bg-red-50 dark:bg-red-900/25 border border-red-300 dark:border-red-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-sm text-red-800 dark:text-red-200">
+                  <span className="font-semibold">Peringatan Shift Belum Ditutup:</span> Shift Anda tanggal{' '}
+                  <span className="font-semibold">{overdueShiftDate}</span> masih aktif melewati jam tutup shift (
+                  {outlet?.shift_end_time || (outletId ? localStorage.getItem(`shift_end_time_${outletId}`) : null) || '21:00'}).
+                </div>
+                <Link
+                  to="/shifts"
+                  className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700"
+                >
+                  Tutup Shift Sekarang →
+                </Link>
+              </div>
+            )}
             <Outlet />
           </main>
         </div>

@@ -13,9 +13,20 @@ function localDateStr(d = new Date()) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+function localTimeHHMM(d = new Date()) {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+function isShiftOverdue(shift: Shift, shiftEndTime: string, today: string, nowTime: string): boolean {
+  if (shift.status !== 'open') return false
+  if (shift.date < today) return true
+  if (shift.date === today && nowTime >= shiftEndTime) return true
+  return false
+}
+
 export function ShiftsPage() {
   const { profile } = useAuthContext()
-  const { outletId, isSuperAdmin, loading: outletLoading } = useOutlet()
+  const { outletId, outlet, isSuperAdmin, loading: outletLoading, refreshOutlet } = useOutlet()
   const [shifts, setShifts] = useState<ShiftWithEmployee[]>([])
   const [loading, setLoading] = useState(true)
   const [openModal, setOpenModal] = useState(false)
@@ -23,12 +34,28 @@ export function ShiftsPage() {
   const [confirmClose, setConfirmClose] = useState(false)
   const [openCash, setOpenCash] = useState('')
   const [closeCash, setCloseCash] = useState('')
+  const [editCashModal, setEditCashModal] = useState<Shift | null>(null)
+  const [editCashValue, setEditCashValue] = useState('')
+  const [savingEditCash, setSavingEditCash] = useState(false)
+  const [shiftEndInput, setShiftEndInput] = useState('21:00')
+  const [savingShiftEnd, setSavingShiftEnd] = useState(false)
+  const [nowTime, setNowTime] = useState(() => localTimeHHMM())
   const [myTodayShift, setMyTodayShift] = useState<Shift | null>(null)
   const [reopeningId, setReopeningId] = useState<string | null>(null)
   const today = localDateStr()
 
   const canManageOthers =
     profile?.role === 'super_admin' || profile?.role === 'manager'
+
+  useEffect(() => {
+    const stored = outletId ? localStorage.getItem(`shift_end_time_${outletId}`) : null
+    setShiftEndInput(outlet?.shift_end_time || stored || '21:00')
+  }, [outletId, outlet?.shift_end_time])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowTime(localTimeHHMM()), 30000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const fetchShifts = useCallback(async () => {
     if (!outletId) return
@@ -112,13 +139,17 @@ export function ShiftsPage() {
       return
     }
 
-    const { error } = await supabase.from('shifts').insert({
-      outlet_id: outletId,
-      employee_id: profile.employee_id,
-      date: today,
-      open_cash: amount,
-      status: 'open',
-    })
+    const { data: insertedShift, error } = await supabase
+      .from('shifts')
+      .insert({
+        outlet_id: outletId,
+        employee_id: profile.employee_id,
+        date: today,
+        open_cash: amount,
+        status: 'open',
+      })
+      .select('id')
+      .single()
     if (error) {
       if (error.code === '23505') {
         const { data: existing } = await supabase
@@ -139,18 +170,97 @@ export function ShiftsPage() {
       alert(error.message)
       return
     }
-    if (amount > 0) {
+    if (amount > 0 && insertedShift?.id) {
       await supabase.from('cash_flows').insert({
         outlet_id: outletId,
+        shift_id: insertedShift.id,
         type: 'in',
         category: 'modal_awal',
         amount,
         description: 'Modal awal kasir',
+        reference_type: 'shift',
+        reference_id: insertedShift.id,
       })
     }
     setOpenModal(false)
     setOpenCash('')
     await Promise.all([fetchShifts(), fetchMyTodayShift()])
+  }
+
+  function requestEditOpenCash(shift: Shift) {
+    setEditCashModal(shift)
+    setEditCashValue(String(Number(shift.open_cash) || 0))
+  }
+
+  async function handleSaveEditOpenCash() {
+    if (!editCashModal || !outletId) return
+    const newAmount = Number(editCashValue)
+    if (Number.isNaN(newAmount) || newAmount < 0) {
+      alert('Masukkan nominal modal awal yang valid (minimal 0).')
+      return
+    }
+    setSavingEditCash(true)
+    try {
+      const { error } = await supabase
+        .from('shifts')
+        .update({ open_cash: newAmount })
+        .eq('id', editCashModal.id)
+      if (error) throw error
+
+      // Sinkronkan entri modal_awal di cash_flows jika ada
+      const { data: existingCf } = await supabase
+        .from('cash_flows')
+        .select('id')
+        .eq('reference_type', 'shift')
+        .eq('reference_id', editCashModal.id)
+        .eq('category', 'modal_awal')
+        .maybeSingle()
+
+      if (existingCf?.id) {
+        if (newAmount > 0) {
+          await supabase.from('cash_flows').update({ amount: newAmount }).eq('id', existingCf.id)
+        } else {
+          await supabase.from('cash_flows').delete().eq('id', existingCf.id)
+        }
+      } else if (newAmount > 0) {
+        await supabase.from('cash_flows').insert({
+          outlet_id: outletId,
+          shift_id: editCashModal.id,
+          type: 'in',
+          category: 'modal_awal',
+          amount: newAmount,
+          description: 'Modal awal kasir (koreksi)',
+          reference_type: 'shift',
+          reference_id: editCashModal.id,
+        })
+      }
+
+      setEditCashModal(null)
+      setEditCashValue('')
+      await Promise.all([fetchShifts(), fetchMyTodayShift()])
+    } catch (e) {
+      alert(e instanceof Error ? e.message : 'Gagal mengubah modal awal')
+    } finally {
+      setSavingEditCash(false)
+    }
+  }
+
+  async function handleSaveShiftEndTime() {
+    if (!outletId) return
+    if (!/^\d{2}:\d{2}$/.test(shiftEndInput)) {
+      alert('Format jam tidak valid (gunakan HH:MM).')
+      return
+    }
+    setSavingShiftEnd(true)
+    localStorage.setItem(`shift_end_time_${outletId}`, shiftEndInput)
+    const { error } = await supabase
+      .from('outlets')
+      .update({ shift_end_time: shiftEndInput })
+      .eq('id', outletId)
+    setSavingShiftEnd(false)
+    if (!error) {
+      await refreshOutlet()
+    }
   }
 
   async function handleCloseShift() {
@@ -162,12 +272,14 @@ export function ShiftsPage() {
     }
     const { data: sales } = await supabase
       .from('transactions')
-      .select('total, payment_method')
+      .select('total, payment_method, cash_amount')
       .eq('shift_id', closeModal.id)
       .eq('status', 'completed')
-    const cashSales = (sales ?? [])
-      .filter((t: { payment_method: string }) => t.payment_method === 'cash')
-      .reduce((s: number, t: { total: number }) => s + Number(t.total), 0)
+    const cashSales = (sales ?? []).reduce((s: number, t: { total: number; payment_method: string; cash_amount?: number | null }) => {
+      if (t.payment_method === 'cash') return s + Number(t.total)
+      if (t.payment_method === 'qris_cash') return s + Number(t.cash_amount ?? 0)
+      return s
+    }, 0)
     const { data: outflows } = await supabase
       .from('cash_flows')
       .select('amount')
@@ -221,6 +333,8 @@ export function ShiftsPage() {
 
   const myOpenShift = myTodayShift?.status === 'open' ? myTodayShift : null
   const myClosedToday = myTodayShift?.status === 'closed' ? myTodayShift : null
+  const myOpenOverdue = myOpenShift ? isShiftOverdue(myOpenShift, shiftEndInput, today, nowTime) : false
+  const anyOverdueShifts = shifts.filter((s) => isShiftOverdue(s, shiftEndInput, today, nowTime))
 
   if (outletLoading) return <div>Memuat...</div>
   if (!outletId && !isSuperAdmin) return (
@@ -243,14 +357,72 @@ export function ShiftsPage() {
 
   return (
     <div>
-      <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Shift & Modal Kasir</h1>
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <h1 className="text-2xl font-bold text-gray-900 dark:text-white">Shift & Modal Kasir</h1>
+        <div className="flex items-center gap-2 text-sm">
+          <span className="text-gray-600 dark:text-gray-400">Jam tutup shift:</span>
+          {canManageOthers ? (
+            <>
+              <input
+                type="time"
+                value={shiftEndInput}
+                onChange={(e) => setShiftEndInput(e.target.value)}
+                className="input w-28 py-1 text-sm"
+              />
+              <button
+                type="button"
+                className="btn-secondary text-xs py-1.5 px-2.5"
+                disabled={savingShiftEnd}
+                onClick={() => void handleSaveShiftEndTime()}
+              >
+                {savingShiftEnd ? '...' : 'Simpan'}
+              </button>
+            </>
+          ) : (
+            <span className="font-semibold text-gray-900 dark:text-white">{shiftEndInput}</span>
+          )}
+        </div>
+      </div>
+
+      {myOpenOverdue && myOpenShift && (
+        <div className="mt-4 p-4 rounded-xl bg-red-50 dark:bg-red-900/25 border border-red-300 dark:border-red-800 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="font-semibold text-red-800 dark:text-red-200">
+              Peringatan: Sudah lewat jam tutup shift ({shiftEndInput})!
+            </p>
+            <p className="text-sm text-red-700 dark:text-red-300 mt-0.5">
+              Shift Anda tanggal {myOpenShift.date} masih terbuka. Segera lakukan Tutup Shift dan hitung uang laci.
+            </p>
+          </div>
+          <button type="button" className="btn-primary bg-red-600 hover:bg-red-700" onClick={() => requestCloseShift(myOpenShift)}>
+            Tutup Shift Sekarang
+          </button>
+        </div>
+      )}
+
+      {!myOpenOverdue && anyOverdueShifts.length > 0 && canManageOthers && (
+        <div className="mt-4 p-4 rounded-xl bg-amber-50 dark:bg-amber-900/25 border border-amber-300 dark:border-amber-800">
+          <p className="font-semibold text-amber-800 dark:text-amber-200">
+            Peringatan: Ada {anyOverdueShifts.length} shift yang belum ditutup melewati jam shift ({shiftEndInput}).
+          </p>
+          <p className="text-sm text-amber-700 dark:text-amber-300 mt-0.5">
+            {anyOverdueShifts.map((s) => `${s.employees?.nama ?? 'Kasir'} (${s.date})`).join(', ')}
+          </p>
+        </div>
+      )}
+
       {myOpenShift ? (
         <div className="card mt-4 inline-block">
           <p className="text-green-600 font-medium">Shift Anda hari ini ({today}) terbuka.</p>
-          <p>Modal awal: Rp {Number(myOpenShift.open_cash).toLocaleString('id-ID')}</p>
-          <button type="button" className="btn-primary mt-2" onClick={() => requestCloseShift(myOpenShift)}>
-            Tutup Shift
-          </button>
+          <p className="mt-1">Modal awal: Rp {Number(myOpenShift.open_cash).toLocaleString('id-ID')}</p>
+          <div className="flex flex-wrap gap-2 mt-3">
+            <button type="button" className="btn-primary" onClick={() => requestCloseShift(myOpenShift)}>
+              Tutup Shift
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => requestEditOpenCash(myOpenShift)}>
+              Edit Modal Awal
+            </button>
+          </div>
         </div>
       ) : myClosedToday && profile?.employee_id ? (
         <div className="card mt-4 inline-block">
@@ -299,6 +471,45 @@ export function ShiftsPage() {
               <button type="button" className="btn-secondary flex-1" onClick={() => { setOpenModal(false); setOpenCash(''); }}>Batal</button>
               <button type="button" className="btn-primary flex-1" onClick={() => void handleOpenShift()}>
                 {myClosedToday ? 'Buka Kembali' : 'Buka Shift'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editCashModal && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+          <div className="card max-w-sm w-full">
+            <h3 className="font-semibold text-lg">Edit Modal Awal</h3>
+            <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+              Koreksi nominal modal awal untuk shift tanggal {editCashModal.date}.
+            </p>
+            <input
+              type="number"
+              min={0}
+              placeholder="Nominal modal awal (Rp)"
+              value={editCashValue}
+              onChange={(e) => setEditCashValue(e.target.value)}
+              className="input mt-3"
+            />
+            <div className="flex gap-2 mt-4">
+              <button
+                type="button"
+                className="btn-secondary flex-1"
+                onClick={() => {
+                  setEditCashModal(null)
+                  setEditCashValue('')
+                }}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                className="btn-primary flex-1"
+                disabled={savingEditCash}
+                onClick={() => void handleSaveEditOpenCash()}
+              >
+                {savingEditCash ? 'Menyimpan...' : 'Simpan'}
               </button>
             </div>
           </div>
@@ -355,6 +566,8 @@ export function ShiftsPage() {
               const isOwn = s.employee_id === profile?.employee_id
               const canReopen =
                 s.status === 'closed' && s.date === today && (isOwn || canManageOthers)
+              const canEditCash = s.status === 'open' && (isOwn || canManageOthers)
+              const overdue = isShiftOverdue(s, shiftEndInput, today, nowTime)
               return (
                 <tr key={s.id} className="border-b border-gray-100 dark:border-gray-700">
                   <td className="py-2">{s.date}</td>
@@ -363,14 +576,19 @@ export function ShiftsPage() {
                   <td className="py-2 text-right">{s.close_cash != null ? `Rp ${Number(s.close_cash).toLocaleString('id-ID')}` : '-'}</td>
                   <td className="py-2 text-right">{s.discrepancy != null ? `Rp ${Number(s.discrepancy).toLocaleString('id-ID')}` : '-'}</td>
                   <td className="py-2">
-                    <span className={s.status === 'open' ? 'text-green-600' : 'text-gray-500'}>
-                      {s.status === 'open' ? 'Aktif' : 'Tutup'}
+                    <span className={s.status === 'open' ? (overdue ? 'text-red-600 font-medium' : 'text-green-600') : 'text-gray-500'}>
+                      {s.status === 'open' ? (overdue ? 'Aktif (Lewat Jam)' : 'Aktif') : 'Tutup'}
                     </span>
                   </td>
-                  <td className="py-2">
+                  <td className="py-2 space-x-2">
                     {s.status === 'open' && isOwn && (
                       <button type="button" className="text-sm text-primary-600 hover:underline" onClick={() => requestCloseShift(s)}>
                         Tutup
+                      </button>
+                    )}
+                    {canEditCash && (
+                      <button type="button" className="text-sm text-amber-600 hover:underline" onClick={() => requestEditOpenCash(s)}>
+                        Edit Modal
                       </button>
                     )}
                     {canReopen && (

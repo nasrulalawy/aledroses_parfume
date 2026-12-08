@@ -20,8 +20,10 @@ export function POSPage() {
   const [payModal, setPayModal] = useState(false)
   const [cashReceived, setCashReceived] = useState('')
   const [amountPaid, setAmountPaid] = useState('')
+  const [qrisAmount, setQrisAmount] = useState('')
+  const [tipInput, setTipInput] = useState('')
   const [tipRecipientId, setTipRecipientId] = useState('')
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'transfer' | 'qris'>('cash')
+  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'transfer' | 'qris' | 'qris_cash'>('cash')
   const [processing, setProcessing] = useState(false)
   const [currentShiftId, setCurrentShiftId] = useState<string | null>(null)
 
@@ -88,21 +90,67 @@ export function POSPage() {
       alert('Pilih barber terlebih dahulu.')
       return
     }
-    const paid = paymentMethod !== 'cash' ? (Number(amountPaid) || total) : total
-    const tipAmt = paid > total ? paid - total : 0
+    const tipAmt =
+      paymentMethod === 'cash'
+        ? 0
+        : paymentMethod === 'qris_cash'
+        ? Math.max(0, Number(tipInput) || 0)
+        : Math.max(0, (Number(amountPaid) || total + (Number(tipInput) || 0)) - total)
+
     if (tipAmt > 0 && !tipRecipientId) {
       alert('Pilih penerima tip (kelebihan pembayaran akan diambil sebagai cash oleh capster/staff).')
       return
     }
+
+    const grandTotal = total + tipAmt
+    const qrisVal = paymentMethod === 'qris_cash' ? Math.max(0, Number(qrisAmount) || 0) : 0
+    const cashPortion = paymentMethod === 'qris_cash' ? Math.max(0, grandTotal - qrisVal) : 0
+    const splitCashReceived =
+      paymentMethod === 'qris_cash'
+        ? cashReceived.trim() === ''
+          ? cashPortion
+          : Number(cashReceived) || 0
+        : 0
+
+    if (paymentMethod === 'qris_cash') {
+      if (qrisVal <= 0) {
+        alert('Masukkan nominal pembayaran QRIS.')
+        return
+      }
+      if (qrisVal >= grandTotal) {
+        alert('Nominal QRIS sudah mencakup seluruh total. Gunakan metode QRIS saja.')
+        return
+      }
+      if (splitCashReceived < cashPortion) {
+        alert('Uang tunai diterima kurang dari sisa pembayaran tunai.')
+        return
+      }
+    }
+
     setProcessing(true)
     const transactionNumber = await generateTransactionNumber()
     const itemsSubtotal = getItemsSubtotal()
     const afterDiscount = getSubtotal()
     const tax = (afterDiscount * taxRate) / 100
-    const cashVal = paymentMethod === 'cash' ? Number(cashReceived) : null
-    const changeVal = paymentMethod === 'cash' && cashVal ? cashVal - total : null
-    const amountPaidVal = paymentMethod !== 'cash' ? (Number(amountPaid) || total) : null
-    const tipAmountVal = amountPaidVal && amountPaidVal > total ? amountPaidVal - total : 0
+    const cashVal =
+      paymentMethod === 'cash'
+        ? Number(cashReceived)
+        : paymentMethod === 'qris_cash'
+        ? splitCashReceived
+        : null
+    const changeVal =
+      paymentMethod === 'cash' && cashVal !== null
+        ? cashVal - total
+        : paymentMethod === 'qris_cash'
+        ? splitCashReceived - cashPortion
+        : null
+    const amountPaidVal =
+      paymentMethod === 'cash'
+        ? null
+        : paymentMethod === 'qris_cash'
+        ? grandTotal
+        : Number(amountPaid) || total + tipAmt
+    const tipAmountVal = tipAmt
     const tipRecipientVal = tipAmountVal > 0 && tipRecipientId ? tipRecipientId : null
 
     if (!outletId) {
@@ -129,6 +177,8 @@ export function POSPage() {
           cash_received: cashVal,
           change: changeVal,
           amount_paid: amountPaidVal,
+          qris_amount: paymentMethod === 'qris_cash' ? qrisVal : 0,
+          cash_amount: paymentMethod === 'qris_cash' ? cashPortion : 0,
           tip_amount: tipAmountVal,
           tip_recipient_employee_id: tipRecipientVal,
           status: 'completed',
@@ -158,7 +208,7 @@ export function POSPage() {
       }
 
       // 3. Catat arus kas (penjualan + tip jika ada)
-      if (paymentMethod === 'cash' || paymentMethod === 'transfer' || paymentMethod === 'qris') {
+      if (paymentMethod === 'cash' || paymentMethod === 'transfer' || paymentMethod === 'qris' || paymentMethod === 'qris_cash') {
         const { error: cashErr } = await supabase.from('cash_flows').insert({
           outlet_id: outletId,
           shift_id: currentShiftId,
@@ -206,6 +256,8 @@ export function POSPage() {
       setCashReceived('')
       if (isBarbershop) setSelectedBarberId('')
       setAmountPaid('')
+      setQrisAmount('')
+      setTipInput('')
       setTipRecipientId('')
       alert(`Transaksi ${transactionNumber} berhasil.`)
     } catch (e) {
@@ -217,7 +269,29 @@ export function POSPage() {
   }
 
   const total = getTotal()
-  const change = paymentMethod === 'cash' && Number(cashReceived) >= total ? Number(cashReceived) - total : 0
+  const activeTip =
+    paymentMethod === 'cash'
+      ? 0
+      : paymentMethod === 'qris_cash'
+      ? Math.max(0, Number(tipInput) || 0)
+      : Math.max(0, (Number(amountPaid) || total + (Number(tipInput) || 0)) - total)
+  const grandTotalWithTip = total + activeTip
+  const splitCashPortion = Math.max(0, grandTotalWithTip - (Number(qrisAmount) || 0))
+  const change =
+    paymentMethod === 'cash' && Number(cashReceived) >= total
+      ? Number(cashReceived) - total
+      : paymentMethod === 'qris_cash' && cashReceived.trim() !== '' && Number(cashReceived) >= splitCashPortion
+      ? Number(cashReceived) - splitCashPortion
+      : 0
+
+  function applyQuickTip(addVal: number) {
+    const nextTip = addVal === 0 ? 0 : (Number(tipInput) || 0) + addVal
+    setTipInput(nextTip > 0 ? String(nextTip) : '')
+    if (paymentMethod === 'qris' || paymentMethod === 'transfer') {
+      setAmountPaid(nextTip > 0 ? String(total + nextTip) : '')
+    }
+    if (nextTip === 0) setTipRecipientId('')
+  }
 
   if (!outletId) return (
     <div className="card">
@@ -340,52 +414,215 @@ export function POSPage() {
 
       {payModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-          <div className="card max-w-sm w-full">
+          <div className="card max-w-md w-full max-h-[90vh] overflow-y-auto">
             <h3 className="font-semibold text-lg">Pembayaran</h3>
             <div className="mt-2">
               <label className="block text-sm">Metode</label>
-              <select value={paymentMethod} onChange={(e) => { setPaymentMethod(e.target.value as 'cash' | 'transfer' | 'qris'); setAmountPaid(''); setTipRecipientId(''); }} className="input">
+              <select
+                value={paymentMethod}
+                onChange={(e) => {
+                  setPaymentMethod(e.target.value as 'cash' | 'transfer' | 'qris' | 'qris_cash')
+                  setCashReceived('')
+                  setAmountPaid('')
+                  setQrisAmount('')
+                  setTipInput('')
+                  setTipRecipientId('')
+                }}
+                className="input"
+              >
                 <option value="cash">Tunai</option>
                 <option value="transfer">Transfer</option>
                 <option value="qris">QRIS</option>
+                <option value="qris_cash">Split: QRIS + Tunai</option>
               </select>
             </div>
+
             {paymentMethod === 'cash' && (
               <>
-                <div className="mt-2">
+                <div className="mt-3">
                   <label className="block text-sm">Uang diterima</label>
                   <input type="number" min={0} value={cashReceived} onChange={(e) => setCashReceived(e.target.value)} className="input" />
                 </div>
                 {Number(cashReceived) >= total && <p className="mt-2 text-green-600">Kembalian: Rp {change.toLocaleString('id-ID')}</p>}
               </>
             )}
+
             {(paymentMethod === 'transfer' || paymentMethod === 'qris') && (
               <>
-                <div className="mt-2">
-                  <label className="block text-sm">Jumlah dibayar pelanggan</label>
-                  <input type="number" min={0} value={amountPaid || total} onChange={(e) => setAmountPaid(e.target.value)} className="input" placeholder={String(total)} />
-                  <p className="text-xs text-gray-500 mt-0.5">Kosongkan = sama dengan total. Jika lebih, selisih = tip untuk capster/staff.</p>
+                <div className="mt-3">
+                  <label className="block text-sm">Total dibayar pelanggan (Rp)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={amountPaid}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setAmountPaid(val)
+                      const num = Number(val)
+                      if (val && num > total) {
+                        setTipInput(String(num - total))
+                      } else {
+                        setTipInput('')
+                        setTipRecipientId('')
+                      }
+                    }}
+                    className="input"
+                    placeholder={String(total)}
+                  />
+                  <p className="text-xs text-gray-500 mt-0.5">Kosongkan = pas sebesar total. Atau tambah tip di bawah.</p>
                 </div>
-                {(Number(amountPaid) || total) > total && (
-                  <div className="mt-2 p-2 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
-                    <p className="text-sm font-medium text-amber-800 dark:text-amber-200">Tip: Rp {((Number(amountPaid) || total) - total).toLocaleString('id-ID')}</p>
-                    <div className="mt-2">
-                      <label className="block text-xs">Penerima tip (cash dari kas)</label>
-                      <select value={tipRecipientId} onChange={(e) => setTipRecipientId(e.target.value)} className="input mt-1 text-sm" required>
-                        <option value="">Pilih capster/staff</option>
-                        {staffForTip.map((e) => (
-                          <option key={e.id} value={e.id}>{e.nama}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
               </>
             )}
-            <p className="mt-2 font-medium">Total: Rp {total.toLocaleString('id-ID')}</p>
+
+            {paymentMethod === 'qris_cash' && (
+              <div className="mt-3 space-y-3 rounded-lg border border-gray-200 dark:border-gray-700 p-3 bg-gray-50/70 dark:bg-gray-800/40">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="block text-sm font-medium">Bayar via QRIS (Rp) *</label>
+                    <button
+                      type="button"
+                      className="text-xs text-primary-600 hover:underline dark:text-primary-400"
+                      onClick={() => setQrisAmount(String(Math.round(grandTotalWithTip / 2)))}
+                    >
+                      Setengah (50%)
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    max={grandTotalWithTip}
+                    value={qrisAmount}
+                    onChange={(e) => setQrisAmount(e.target.value)}
+                    className="input mt-1"
+                    placeholder="Contoh: 50000"
+                  />
+                </div>
+                <div className="flex justify-between text-sm">
+                  <span className="text-gray-600 dark:text-gray-400">Sisa Bayar Tunai</span>
+                  <span className="font-semibold text-gray-900 dark:text-white tabular-nums">
+                    Rp {splitCashPortion.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between">
+                    <label className="block text-sm">Uang Tunai Diterima (Rp)</label>
+                    <button
+                      type="button"
+                      className="text-xs text-primary-600 hover:underline dark:text-primary-400"
+                      onClick={() => setCashReceived(String(splitCashPortion))}
+                    >
+                      Uang Pas
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min={0}
+                    value={cashReceived}
+                    onChange={(e) => setCashReceived(e.target.value)}
+                    className="input mt-1"
+                    placeholder={String(splitCashPortion)}
+                  />
+                  <p className="text-xs text-gray-500 mt-0.5">Kosongkan jika uang tunai pas sebesar Rp {splitCashPortion.toLocaleString('id-ID')}.</p>
+                </div>
+                {cashReceived.trim() !== '' && Number(cashReceived) >= splitCashPortion && (
+                  <p className="text-sm text-green-600 font-medium">Kembalian Tunai: Rp {change.toLocaleString('id-ID')}</p>
+                )}
+              </div>
+            )}
+
+            {paymentMethod !== 'cash' && (
+              <div className="mt-3 p-3 rounded-lg bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-sm font-medium text-amber-900 dark:text-amber-200">Add Tip (Opsional)</label>
+                  {activeTip > 0 && (
+                    <button
+                      type="button"
+                      className="text-xs text-amber-700 hover:underline dark:text-amber-300"
+                      onClick={() => applyQuickTip(0)}
+                    >
+                      Hapus Tip
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[5000, 10000, 20000, 50000].map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      className="px-2 py-1 text-xs rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-gray-800 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40"
+                      onClick={() => applyQuickTip(amt)}
+                    >
+                      +Rp {amt.toLocaleString('id-ID')}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  value={tipInput}
+                  onChange={(e) => {
+                    const val = e.target.value
+                    setTipInput(val)
+                    const num = Math.max(0, Number(val) || 0)
+                    if (paymentMethod === 'qris' || paymentMethod === 'transfer') {
+                      setAmountPaid(num > 0 ? String(total + num) : '')
+                    }
+                    if (num === 0) setTipRecipientId('')
+                  }}
+                  className="input text-sm"
+                  placeholder="Nominal tip (Rp), misal 10000"
+                />
+                {activeTip > 0 && (
+                  <div>
+                    <label className="block text-xs font-medium text-amber-900 dark:text-amber-200">
+                      Penerima tip (cash dari kas) *
+                    </label>
+                    <select value={tipRecipientId} onChange={(e) => setTipRecipientId(e.target.value)} className="input mt-1 text-sm" required>
+                      <option value="">Pilih capster/staff</option>
+                      {staffForTip.map((e) => (
+                        <option key={e.id} value={e.id}>{e.nama}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="mt-3 pt-2 border-t border-gray-200 dark:border-gray-700 space-y-1 text-sm">
+              <div className="flex justify-between">
+                <span className="text-gray-600 dark:text-gray-400">Total Belanja</span>
+                <span className="font-medium">Rp {total.toLocaleString('id-ID')}</span>
+              </div>
+              {activeTip > 0 && (
+                <div className="flex justify-between text-amber-700 dark:text-amber-300">
+                  <span>Tip</span>
+                  <span className="font-medium">Rp {activeTip.toLocaleString('id-ID')}</span>
+                </div>
+              )}
+              <div className="flex justify-between text-base font-bold">
+                <span>Total Dibayar</span>
+                <span>Rp {grandTotalWithTip.toLocaleString('id-ID')}</span>
+              </div>
+            </div>
+
             <div className="flex gap-2 mt-4">
-              <button type="button" className="btn-secondary flex-1" onClick={() => { setPayModal(false); setCashReceived(''); setAmountPaid(''); setTipRecipientId(''); }}>Batal</button>
-              <button type="button" className="btn-primary flex-1" onClick={handlePayment} disabled={processing}>Selesai</button>
+              <button
+                type="button"
+                className="btn-secondary flex-1"
+                onClick={() => {
+                  setPayModal(false)
+                  setCashReceived('')
+                  setAmountPaid('')
+                  setQrisAmount('')
+                  setTipInput('')
+                  setTipRecipientId('')
+                }}
+              >
+                Batal
+              </button>
+              <button type="button" className="btn-primary flex-1" onClick={handlePayment} disabled={processing}>
+                {processing ? 'Menyimpan...' : 'Selesai'}
+              </button>
             </div>
           </div>
         </div>

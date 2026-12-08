@@ -6,11 +6,12 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 
 type ReportPeriod = 'day' | 'month' | 'year'
 
-const PAYMENT_METHODS: { value: '' | 'cash' | 'transfer' | 'qris' | 'other'; label: string }[] = [
+const PAYMENT_METHODS: { value: '' | 'cash' | 'transfer' | 'qris' | 'qris_cash' | 'other'; label: string }[] = [
   { value: '', label: 'Semua metode' },
   { value: 'cash', label: 'Tunai' },
   { value: 'transfer', label: 'Transfer' },
   { value: 'qris', label: 'QRIS' },
+  { value: 'qris_cash', label: 'QRIS + Tunai' },
   { value: 'other', label: 'Lainnya' },
 ]
 
@@ -27,7 +28,7 @@ type TxnRow = {
   id: string
   transaction_number: string
   created_at: string
-  payment_method: 'cash' | 'transfer' | 'qris' | 'other'
+  payment_method: 'cash' | 'transfer' | 'qris' | 'qris_cash' | 'other'
   subtotal: number
   discount: number
   tax: number
@@ -35,6 +36,8 @@ type TxnRow = {
   cash_received: number | null
   change: number | null
   amount_paid?: number | null
+  qris_amount?: number
+  cash_amount?: number
   tip_amount?: number
   tip_recipient_employee_id?: string | null
   barber_id: string | null
@@ -72,7 +75,7 @@ export function ReportsPage() {
   const [filterCategoryId, setFilterCategoryId] = useState('')
   const [filterProductId, setFilterProductId] = useState('')
   const [filterBarberId, setFilterBarberId] = useState('')
-  const [filterPaymentMethod, setFilterPaymentMethod] = useState<'' | 'cash' | 'transfer' | 'qris' | 'other'>('')
+  const [filterPaymentMethod, setFilterPaymentMethod] = useState<'' | 'cash' | 'transfer' | 'qris' | 'qris_cash' | 'other'>('')
   const [deleteTarget, setDeleteTarget] = useState<TxnRow | null>(null)
   const [fetchError, setFetchError] = useState<string | null>(null)
   const canDeleteTxn = profile?.role === 'super_admin' || profile?.role === 'manager' || profile?.role === 'karyawan'
@@ -116,7 +119,7 @@ export function ReportsPage() {
 
   /** Select lengkap (termasuk amount_paid, tip). Gagal jika kolom belum ada di DB. */
   function txnSelect() {
-    return 'id, transaction_number, created_at, payment_method, subtotal, discount, tax, total, cash_received, change, amount_paid, tip_amount, tip_recipient_employee_id, barber_id, employees!transactions_employee_id_fkey(nama), tip_recipient:employees!transactions_tip_recipient_employee_id_fkey(nama), transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, category_id, cost))'
+    return 'id, transaction_number, created_at, payment_method, subtotal, discount, tax, total, cash_received, change, amount_paid, qris_amount, cash_amount, tip_amount, tip_recipient_employee_id, barber_id, employees!transactions_employee_id_fkey(nama), tip_recipient:employees!transactions_tip_recipient_employee_id_fkey(nama), transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, category_id, cost))'
   }
 
   /** Select tanpa kolom tip/amount_paid — dipakai fallback jika schema belum punya kolom tersebut. */
@@ -442,7 +445,7 @@ export function ReportsPage() {
             <span className="text-sm text-gray-600 dark:text-gray-400">Metode bayar</span>
             <select
               value={filterPaymentMethod}
-              onChange={(e) => setFilterPaymentMethod(e.target.value as '' | 'cash' | 'transfer' | 'qris' | 'other')}
+              onChange={(e) => setFilterPaymentMethod(e.target.value as '' | 'cash' | 'transfer' | 'qris' | 'qris_cash' | 'other')}
               className="input w-40 min-w-0"
             >
               {PAYMENT_METHODS.map((m) => (
@@ -699,7 +702,7 @@ export function ReportsPage() {
                       <td className="py-3 px-2 text-gray-700 dark:text-gray-300">{new Date(t.created_at).toLocaleString('id-ID')}</td>
                       <td className="py-3 px-2">{t.employees?.nama ?? '-'}</td>
                       {isBarbershop && <td className="py-3 px-2">{t.barber_id ? (barbers.find((b) => b.id === t.barber_id)?.nama ?? '-') : '-'}</td>}
-                      <td className="py-3 px-2 capitalize">{t.payment_method}</td>
+                      <td className="py-3 px-2 capitalize">{t.payment_method === 'qris_cash' ? 'QRIS + Tunai' : t.payment_method}</td>
                       <td className="py-3 px-2 text-right tabular-nums">Rp {Number(t.subtotal).toLocaleString('id-ID')}</td>
                       <td className="py-3 px-2 text-right tabular-nums">Rp {Number(t.discount).toLocaleString('id-ID')}</td>
                       <td className="py-3 px-2 text-right tabular-nums">Rp {Number(t.tax).toLocaleString('id-ID')}</td>
@@ -733,6 +736,8 @@ export function ReportsPage() {
                                 <p className="text-sm text-gray-800 dark:text-gray-200">
                                   {t.payment_method === 'cash' && t.cash_received != null
                                     ? `Tunai: diterima Rp ${Number(t.cash_received).toLocaleString('id-ID')}, kembalian Rp ${Number(t.change ?? 0).toLocaleString('id-ID')}`
+                                    : t.payment_method === 'qris_cash'
+                                    ? `Split QRIS + Tunai: QRIS Rp ${Number(t.qris_amount ?? 0).toLocaleString('id-ID')}, Tunai Rp ${Number(t.cash_amount ?? 0).toLocaleString('id-ID')}${Number(t.change ?? 0) > 0 ? ` (kembalian Rp ${Number(t.change).toLocaleString('id-ID')})` : ''}${Number(t.tip_amount ?? 0) > 0 ? `, tip Rp ${Number(t.tip_amount).toLocaleString('id-ID')} → ${t.tip_recipient?.nama ?? '-'}` : ''}`
                                     : (t.amount_paid != null && Number(t.amount_paid) > (t.total ?? 0))
                                     ? `Transfer/QRIS: dibayar Rp ${Number(t.amount_paid).toLocaleString('id-ID')}, tip Rp ${Number(t.tip_amount ?? 0).toLocaleString('id-ID')} → ${t.tip_recipient?.nama ?? '-'}`
                                     : 'Non-tunai (transfer/QRIS)'}

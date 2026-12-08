@@ -8,6 +8,7 @@ export interface Outlet {
   code: string | null
   address: string | null
   outlet_type?: OutletType
+  shift_end_time?: string
   is_active: boolean
   created_at: string
   updated_at: string
@@ -85,7 +86,7 @@ export interface StockMovement {
   created_by: string | null
 }
 
-export type PaymentMethod = 'cash' | 'transfer' | 'qris' | 'other'
+export type PaymentMethod = 'cash' | 'transfer' | 'qris' | 'qris_cash' | 'other'
 
 export interface Transaction {
   id: string
@@ -102,6 +103,8 @@ export interface Transaction {
   cash_received: number | null
   change: number | null
   amount_paid?: number | null
+  qris_amount?: number
+  cash_amount?: number
   tip_amount?: number
   tip_recipient_employee_id?: string | null
   status: 'completed' | 'cancelled' | 'refunded'
@@ -160,11 +163,25 @@ export type CashFlowCategory =
   | 'operasional'
   | 'lainnya'
 
+export type KasbonPaymentMethod = 'tunai' | 'transfer' | 'potong_gaji'
+
 export interface EmployeeKasbon {
   id: string
   outlet_id: string
   employee_id: string
   amount: number
+  paid_amount: number
+  notes: string | null
+  created_at: string
+}
+
+export interface EmployeeKasbonPayment {
+  id: string
+  outlet_id: string
+  kasbon_id: string
+  employee_id: string
+  amount: number
+  payment_method: KasbonPaymentMethod
   notes: string | null
   created_at: string
 }
