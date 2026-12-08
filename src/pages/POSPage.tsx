@@ -14,6 +14,7 @@ export function POSPage() {
   const [categories, setCategories] = useState<Category[]>([])
   const [barbers, setBarbers] = useState<Employee[]>([])
   const [staffForTip, setStaffForTip] = useState<Employee[]>([])
+  const [outletEmployees, setOutletEmployees] = useState<Employee[]>([])
   const [selectedBarberId, setSelectedBarberId] = useState<string>('')
   const [filterCat, setFilterCat] = useState<string>('')
   const [search, setSearch] = useState('')
@@ -24,15 +25,25 @@ export function POSPage() {
   const [tipInput, setTipInput] = useState('')
   const [tipRecipientId, setTipRecipientId] = useState('')
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'transfer' | 'qris' | 'qris_cash'>('cash')
+  const [isBackdate, setIsBackdate] = useState(false)
+  const [backdateDatetime, setBackdateDatetime] = useState('')
+  const [adminEmployeeId, setAdminEmployeeId] = useState('')
   const [processing, setProcessing] = useState(false)
   const [currentShiftId, setCurrentShiftId] = useState<string | null>(null)
 
+  const isSuperAdmin = profile?.role === 'super_admin'
   const isBarbershop = outlet?.outlet_type === 'barbershop'
 
   useEffect(() => {
     if (!outletId) return
     supabase.from('categories').select('*').eq('outlet_id', outletId).order('name').then(({ data }) => setCategories((data as Category[]) ?? []))
     supabase.from('products').select('*').eq('outlet_id', outletId).eq('is_active', true).order('name').then(({ data }) => setProducts((data as Product[]) ?? []))
+    supabase.from('employees').select('*').eq('outlet_id', outletId).eq('is_active', true).order('nama').then(({ data }) => {
+      const emps = (data as Employee[]) ?? []
+      setOutletEmployees(emps)
+      if (!isBarbershop) setStaffForTip(emps)
+      setAdminEmployeeId((prev) => prev || profile?.employee_id || emps[0]?.id || '')
+    })
     if (isBarbershop) {
       supabase.from('employees').select('*').eq('outlet_id', outletId).eq('employee_type', 'barber').eq('is_active', true).order('nama').then(({ data }) => {
         setBarbers((data as Employee[]) ?? [])
@@ -41,7 +52,6 @@ export function POSPage() {
     } else {
       setBarbers([])
       setSelectedBarberId('')
-      supabase.from('employees').select('*').eq('outlet_id', outletId).eq('is_active', true).order('nama').then(({ data }) => setStaffForTip((data as Employee[]) ?? []))
     }
     if (profile?.employee_id) {
       const today = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`
@@ -65,18 +75,31 @@ export function POSPage() {
   }
 
   const hasOpenShift = !!currentShiftId
-  const mustHaveShift = !!profile?.employee_id
-  const canTransact = !mustHaveShift || hasOpenShift
+  const mustHaveShift = !!profile?.employee_id && !isSuperAdmin
+  const canTransact = isSuperAdmin || !mustHaveShift || hasOpenShift
 
   async function handlePayment() {
-    if (!profile?.employee_id) {
-      alert('Anda belum terhubung ke data karyawan. Hubungi admin.')
+    const effectiveEmployeeId = isSuperAdmin
+      ? adminEmployeeId || profile?.employee_id || ''
+      : profile?.employee_id || ''
+
+    if (!effectiveEmployeeId) {
+      alert(isSuperAdmin ? 'Pilih karyawan/kasir untuk mencatat transaksi.' : 'Anda belum terhubung ke data karyawan. Hubungi admin.')
       return
     }
-    if (!currentShiftId) {
+    if (!isSuperAdmin && !currentShiftId) {
       alert('Buka shift terlebih dahulu di menu Shift sebelum melakukan transaksi.')
       return
     }
+    if (isSuperAdmin && isBackdate && !backdateDatetime) {
+      alert('Pilih tanggal & jam transaksi backdate.')
+      return
+    }
+    const customCreatedAt =
+      isSuperAdmin && isBackdate && backdateDatetime
+        ? new Date(backdateDatetime).toISOString()
+        : undefined
+    const effectiveShiftId = isSuperAdmin && isBackdate ? null : currentShiftId
     const total = getTotal()
     if (total <= 0 || cart.length === 0) {
       alert('Keranjang kosong.')
@@ -166,9 +189,9 @@ export function POSPage() {
         .insert({
           outlet_id: outletId,
           transaction_number: transactionNumber,
-          employee_id: profile.employee_id,
+          employee_id: effectiveEmployeeId,
           barber_id: isBarbershop ? selectedBarberId : null,
-          shift_id: currentShiftId,
+          shift_id: effectiveShiftId,
           subtotal: itemsSubtotal,
           discount: globalDiscount,
           tax,
@@ -182,6 +205,7 @@ export function POSPage() {
           tip_amount: tipAmountVal,
           tip_recipient_employee_id: tipRecipientVal,
           status: 'completed',
+          ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
         })
         .select('id')
         .single()
@@ -211,13 +235,14 @@ export function POSPage() {
       if (paymentMethod === 'cash' || paymentMethod === 'transfer' || paymentMethod === 'qris' || paymentMethod === 'qris_cash') {
         const { error: cashErr } = await supabase.from('cash_flows').insert({
           outlet_id: outletId,
-          shift_id: currentShiftId,
+          shift_id: effectiveShiftId,
           type: 'in',
           category: 'penjualan',
           amount: total,
-          description: `Penjualan ${transactionNumber}`,
+          description: `Penjualan ${transactionNumber}${isBackdate ? ' (Backdate)' : ''}`,
           reference_type: 'transaction',
           reference_id: txn.id,
+          ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
         })
         if (cashErr) {
           throw new Error(`3. Catat arus kas: ${cashErr.message}. Pastikan karyawan punya Outlet (menu Karyawan → Edit → Outlet).`)
@@ -226,7 +251,7 @@ export function POSPage() {
           const tipRecipient = staffForTip.find((e) => e.id === tipRecipientVal)
           const { error: tipErr } = await supabase.from('cash_flows').insert({
             outlet_id: outletId,
-            shift_id: currentShiftId,
+            shift_id: effectiveShiftId,
             type: 'out',
             category: 'tip',
             amount: tipAmountVal,
@@ -234,6 +259,7 @@ export function POSPage() {
             reference_type: 'transaction',
             reference_id: txn.id,
             employee_id: tipRecipientVal,
+            ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
           })
           if (tipErr) throw new Error(`3b. Catat tip: ${tipErr.message}`)
         }
@@ -259,6 +285,8 @@ export function POSPage() {
       setQrisAmount('')
       setTipInput('')
       setTipRecipientId('')
+      setIsBackdate(false)
+      setBackdateDatetime('')
       alert(`Transaksi ${transactionNumber} berhasil.`)
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'Gagal menyimpan transaksi'
@@ -416,6 +444,45 @@ export function POSPage() {
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <div className="card max-w-md w-full max-h-[90vh] overflow-y-auto">
             <h3 className="font-semibold text-lg">Pembayaran</h3>
+            {isSuperAdmin && (
+              <div className="mt-3 p-3 rounded-lg bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 space-y-2">
+                <label className="flex items-center gap-2 text-sm font-medium text-indigo-900 dark:text-indigo-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isBackdate}
+                    onChange={(e) => setIsBackdate(e.target.checked)}
+                    className="rounded border-indigo-300"
+                  />
+                  Input Transaksi Backdate (Admin)
+                </label>
+                {isBackdate && (
+                  <div>
+                    <label className="block text-xs text-indigo-800 dark:text-indigo-300">Tanggal & Jam Transaksi *</label>
+                    <input
+                      type="datetime-local"
+                      value={backdateDatetime}
+                      onChange={(e) => setBackdateDatetime(e.target.value)}
+                      className="input mt-1 text-sm"
+                      required
+                    />
+                  </div>
+                )}
+                <div>
+                  <label className="block text-xs text-indigo-800 dark:text-indigo-300">Kasir / Pencatat *</label>
+                  <select
+                    value={adminEmployeeId}
+                    onChange={(e) => setAdminEmployeeId(e.target.value)}
+                    className="input mt-1 text-sm"
+                    required
+                  >
+                    <option value="">Pilih karyawan</option>
+                    {outletEmployees.map((emp) => (
+                      <option key={emp.id} value={emp.id}>{emp.nama}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
             <div className="mt-2">
               <label className="block text-sm">Metode</label>
               <select
@@ -616,6 +683,8 @@ export function POSPage() {
                   setQrisAmount('')
                   setTipInput('')
                   setTipRecipientId('')
+                  setIsBackdate(false)
+                  setBackdateDatetime('')
                 }}
               >
                 Batal
