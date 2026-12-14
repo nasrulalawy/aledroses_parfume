@@ -184,9 +184,37 @@ export function POSPage() {
 
     try {
       // 1. Simpan transaksi
-      const { data: txn, error: txnErr } = await supabase
+      const baseTxnPayload = {
+        outlet_id: outletId,
+        transaction_number: transactionNumber,
+        employee_id: effectiveEmployeeId,
+        barber_id: isBarbershop ? selectedBarberId : null,
+        shift_id: effectiveShiftId,
+        subtotal: itemsSubtotal,
+        discount: globalDiscount,
+        tax,
+        total,
+        payment_method: paymentMethod,
+        cash_received: cashVal,
+        change: changeVal,
+        amount_paid: amountPaidVal,
+        tip_amount: tipAmountVal,
+        tip_recipient_employee_id: tipRecipientVal,
+        status: 'completed',
+        ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
+      }
+
+      let { data: txn, error: txnErr } = await supabase
         .from('transactions')
         .insert({
+          ...baseTxnPayload,
+          ...(paymentMethod === 'qris_cash' ? { qris_amount: qrisVal, cash_amount: cashPortion } : {}),
+        })
+        .select('id')
+        .single()
+
+      if (txnErr && (txnErr.message.includes('amount_paid') || txnErr.message.includes('tip_amount') || txnErr.message.includes('tip_recipient_employee_id'))) {
+        const fallbackPayload = {
           outlet_id: outletId,
           transaction_number: transactionNumber,
           employee_id: effectiveEmployeeId,
@@ -199,16 +227,13 @@ export function POSPage() {
           payment_method: paymentMethod,
           cash_received: cashVal,
           change: changeVal,
-          amount_paid: amountPaidVal,
-          qris_amount: paymentMethod === 'qris_cash' ? qrisVal : 0,
-          cash_amount: paymentMethod === 'qris_cash' ? cashPortion : 0,
-          tip_amount: tipAmountVal,
-          tip_recipient_employee_id: tipRecipientVal,
           status: 'completed',
           ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
-        })
-        .select('id')
-        .single()
+        }
+        const retry = await supabase.from('transactions').insert(fallbackPayload).select('id').single()
+        txn = retry.data
+        txnErr = retry.error
+      }
 
       if (txnErr) {
         throw new Error(`1. Simpan transaksi: ${txnErr.message}`)
@@ -249,18 +274,25 @@ export function POSPage() {
         }
         if (tipAmountVal > 0 && tipRecipientVal) {
           const tipRecipient = staffForTip.find((e) => e.id === tipRecipientVal)
-          const { error: tipErr } = await supabase.from('cash_flows').insert({
+          const tipPayload = {
             outlet_id: outletId,
             shift_id: effectiveShiftId,
-            type: 'out',
-            category: 'tip',
+            type: 'out' as const,
+            category: 'tip' as const,
             amount: tipAmountVal,
             description: `Tip - ${transactionNumber} - ${tipRecipient?.nama ?? '-'}`,
             reference_type: 'transaction',
             reference_id: txn.id,
-            employee_id: tipRecipientVal,
             ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
+          }
+          let { error: tipErr } = await supabase.from('cash_flows').insert({
+            ...tipPayload,
+            employee_id: tipRecipientVal,
           })
+          if (tipErr && tipErr.message.includes('employee_id')) {
+            const retryTip = await supabase.from('cash_flows').insert(tipPayload)
+            tipErr = retryTip.error
+          }
           if (tipErr) throw new Error(`3b. Catat tip: ${tipErr.message}`)
         }
       }

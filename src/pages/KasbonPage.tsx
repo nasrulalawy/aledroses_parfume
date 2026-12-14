@@ -26,7 +26,7 @@ export function KasbonPage() {
   const [employees, setEmployees] = useState<Employee[]>([])
   const [loading, setLoading] = useState(true)
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState({ employee_id: '', amount: '', notes: '' })
+  const [form, setForm] = useState({ employee_id: '', amount: '', notes: '', date: '' })
   const [submitting, setSubmitting] = useState(false)
 
   const [payingKasbon, setPayingKasbon] = useState<KasbonWithEmployee | null>(null)
@@ -34,7 +34,8 @@ export function KasbonPage() {
     amount: string
     payment_method: KasbonPaymentMethod
     notes: string
-  }>({ amount: '', payment_method: 'tunai', notes: '' })
+    date: string
+  }>({ amount: '', payment_method: 'tunai', notes: '', date: '' })
   const [paySubmitting, setPaySubmitting] = useState(false)
 
   const canAdd = profile?.role === 'super_admin' || profile?.role === 'manager' || profile?.role === 'karyawan'
@@ -96,6 +97,7 @@ export function KasbonPage() {
     }
     setSubmitting(true)
     try {
+      const customCreatedAt = form.date ? new Date(form.date).toISOString() : undefined
       const { data: inserted, error: kasbonErr } = await supabase
         .from('employee_kasbon')
         .insert({
@@ -103,6 +105,7 @@ export function KasbonPage() {
           employee_id: form.employee_id,
           amount,
           notes: form.notes.trim() || null,
+          ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
         })
         .select('id')
         .single()
@@ -114,13 +117,14 @@ export function KasbonPage() {
         type: 'out',
         category: 'kasbon_karyawan',
         amount,
-        description: `Kasbon - ${emp?.nama ?? '-'}`,
+        description: `Kasbon - ${emp?.nama ?? '-'}${form.date ? ' (Backdate)' : ''}`,
         reference_type: 'employee_kasbon',
         reference_id: inserted?.id ?? null,
+        ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
       })
 
       setShowForm(false)
-      setForm({ employee_id: '', amount: '', notes: '' })
+      setForm({ employee_id: '', amount: '', notes: '', date: '' })
       await fetchKasbon()
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Gagal menyimpan kasbon')
@@ -136,6 +140,7 @@ export function KasbonPage() {
       amount: String(remaining),
       payment_method: 'tunai',
       notes: '',
+      date: '',
     })
   }
 
@@ -154,11 +159,13 @@ export function KasbonPage() {
     }
     setPaySubmitting(true)
     try {
+      const customCreatedAt = payForm.date ? new Date(payForm.date).toISOString() : null
       const { data, error } = await supabase.rpc('pay_employee_kasbon', {
         p_kasbon_id: payingKasbon.id,
         p_amount: amount,
         p_payment_method: payForm.payment_method,
         p_notes: payForm.notes.trim() || null,
+        ...(customCreatedAt ? { p_created_at: customCreatedAt } : {}),
       })
       if (error) throw error
       const res = data as { ok?: boolean; error?: string } | null
@@ -166,7 +173,7 @@ export function KasbonPage() {
         throw new Error(res?.error || 'Gagal mencatat pembayaran bon')
       }
       setPayingKasbon(null)
-      setPayForm({ amount: '', payment_method: 'tunai', notes: '' })
+      setPayForm({ amount: '', payment_method: 'tunai', notes: '', date: '' })
       await Promise.all([fetchKasbon(), fetchPayments()])
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Gagal mencatat pembayaran bon')
@@ -423,6 +430,18 @@ export function KasbonPage() {
               />
             </div>
             <div>
+              <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                Tanggal & Jam (Opsional / Backdate)
+              </label>
+              <input
+                type="datetime-local"
+                value={form.date}
+                onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
+                className="input mt-1"
+              />
+              <p className="text-xs text-gray-500 mt-0.5">Kosongkan untuk menggunakan waktu saat ini.</p>
+            </div>
+            <div>
               <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Keterangan</label>
               <input
                 type="text"
@@ -439,7 +458,7 @@ export function KasbonPage() {
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => { setShowForm(false); setForm({ employee_id: '', amount: '', notes: '' }); }}
+                onClick={() => { setShowForm(false); setForm({ employee_id: '', amount: '', notes: '', date: '' }); }}
               >
                 Batal
               </button>
@@ -523,6 +542,18 @@ export function KasbonPage() {
               </div>
 
               <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Tanggal Bayar (Opsional / Backdate)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={payForm.date}
+                  onChange={(e) => setPayForm((f) => ({ ...f, date: e.target.value }))}
+                  className="input mt-1"
+                />
+              </div>
+
+              <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Keterangan</label>
                 <input
                   type="text"
@@ -542,7 +573,7 @@ export function KasbonPage() {
                   className="btn-secondary"
                   onClick={() => {
                     setPayingKasbon(null)
-                    setPayForm({ amount: '', payment_method: 'tunai', notes: '' })
+                    setPayForm({ amount: '', payment_method: 'tunai', notes: '', date: '' })
                   }}
                 >
                   Batal

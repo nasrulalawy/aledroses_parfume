@@ -51,27 +51,35 @@ export function OutletProvider({ children }: { children: ReactNode }) {
         name: r.name as string,
         code: (r.code as string) ?? null,
         address: (r.address as string) ?? null,
-        outlet_type: (r.outlet_type as Outlet['outlet_type']) ?? 'parfume',
+        outlet_type: (r.outlet_type as Outlet['outlet_type']) === 'barbershop' ? 'barbershop' : 'parfume',
+        shift_end_time: (r.shift_end_time as string | undefined) ?? undefined,
         is_active: r.is_active !== undefined ? Boolean(r.is_active) : true,
         created_at: (r.created_at as string) ?? '',
         updated_at: (r.updated_at as string) ?? '',
       })
-      // Hanya id + name supaya tidak 400 (kolom lain bisa belum ada di DB)
-      void Promise.resolve(
-        supabase.from('outlets').select('id, name').order('name')
-      ).then(({ data, error }) => {
-        if (error || !data || !Array.isArray(data)) {
+      const loadAdminOutlets = async () => {
+        try {
+          let res = await supabase.from('outlets').select('id, name, outlet_type, shift_end_time').order('name')
+          if (res.error) {
+            res = await supabase.from('outlets').select('id, name, outlet_type').order('name') as typeof res
+          }
+          if (res.error) {
+            res = await supabase.from('outlets').select('id, name').order('name') as typeof res
+          }
+          if (res.error || !res.data || !Array.isArray(res.data)) {
+            setOutletList([])
+            return
+          }
+          const list = (res.data as Record<string, unknown>[]).map((r) => toOutlet(r))
+          setOutletList(list)
+        } catch {
           setOutletList([])
-          return
+        } finally {
+          clearTimeout(timeout)
+          setLoading(false)
         }
-        const list = (data as Record<string, unknown>[]).map((r) =>
-          toOutlet({ ...r, code: null, address: null, is_active: true, created_at: '', updated_at: '' })
-        )
-        setOutletList(list.map((o) => ({ ...o, outlet_type: 'parfume' as const })))
-      }).catch(() => setOutletList([])).finally(() => {
-        clearTimeout(timeout)
-        setLoading(false)
-      })
+      }
+      void loadAdminOutlets()
     } else {
       // Karyawan/manager: ambil outlet dari data karyawan.
       // Timeout agar tidak macet "Memuat..." kalau request hang (mis. 304/cache)

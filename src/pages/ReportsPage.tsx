@@ -686,6 +686,7 @@ export function ReportsPage() {
                   <th className="text-left py-3 px-2">Waktu</th>
                   <th className="text-left py-3 px-2">Kasir</th>
                   {isBarbershop && <th className="text-left py-3 px-2">Barber</th>}
+                  <th className="text-left py-3 px-2">Produk</th>
                   <th className="text-left py-3 px-2">Metode</th>
                   <th className="text-right py-3 px-2">Subtotal</th>
                   <th className="text-right py-3 px-2">Diskon</th>
@@ -702,6 +703,13 @@ export function ReportsPage() {
                       <td className="py-3 px-2 text-gray-700 dark:text-gray-300">{new Date(t.created_at).toLocaleString('id-ID')}</td>
                       <td className="py-3 px-2">{t.employees?.nama ?? '-'}</td>
                       {isBarbershop && <td className="py-3 px-2">{t.barber_id ? (barbers.find((b) => b.id === t.barber_id)?.nama ?? '-') : '-'}</td>}
+                      <td className="py-3 px-2 text-sm text-gray-700 dark:text-gray-300 max-w-xs">
+                        {t.transaction_items && t.transaction_items.length > 0
+                          ? t.transaction_items
+                              .map((item) => `${item.products?.name ?? '-'} ×${item.qty}`)
+                              .join(', ')
+                          : '-'}
+                      </td>
                       <td className="py-3 px-2 capitalize">{t.payment_method === 'qris_cash' ? 'QRIS + Tunai' : t.payment_method}</td>
                       <td className="py-3 px-2 text-right tabular-nums">Rp {Number(t.subtotal).toLocaleString('id-ID')}</td>
                       <td className="py-3 px-2 text-right tabular-nums">Rp {Number(t.discount).toLocaleString('id-ID')}</td>
@@ -728,7 +736,7 @@ export function ReportsPage() {
                     </tr>
                     {expanded[t.id] && (
                       <tr key={`${t.id}-detail`} className="bg-gray-50 dark:bg-gray-800/50">
-                        <td colSpan={isBarbershop ? 10 : 9} className="p-0">
+                        <td colSpan={isBarbershop ? 11 : 10} className="p-0">
                           <div className="px-4 py-4 border-l-4 border-primary-500">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
                               <div>

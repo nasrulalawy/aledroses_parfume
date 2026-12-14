@@ -24,28 +24,34 @@ CREATE INDEX IF NOT EXISTS idx_employee_kasbon_payments_created_at ON employee_k
 ALTER TABLE employee_kasbon_payments ENABLE ROW LEVEL SECURITY;
 
 -- Super admin: semua akses
+DROP POLICY IF EXISTS "Super admin all employee_kasbon_payments" ON employee_kasbon_payments;
 CREATE POLICY "Super admin all employee_kasbon_payments" ON employee_kasbon_payments
   FOR ALL USING (EXISTS (SELECT 1 FROM profiles WHERE id = auth.uid() AND role = 'super_admin'));
 
 -- Manager: baca/tambah/edit/hapus pembayaran kasbon outlet sendiri
+DROP POLICY IF EXISTS "Manager read employee_kasbon_payments outlet" ON employee_kasbon_payments;
 CREATE POLICY "Manager read employee_kasbon_payments outlet" ON employee_kasbon_payments
   FOR SELECT USING (
     EXISTS (SELECT 1 FROM profiles p JOIN employees e ON e.profile_id = p.id WHERE p.id = auth.uid() AND p.role = 'manager' AND e.outlet_id = employee_kasbon_payments.outlet_id)
   );
+DROP POLICY IF EXISTS "Manager insert employee_kasbon_payments" ON employee_kasbon_payments;
 CREATE POLICY "Manager insert employee_kasbon_payments" ON employee_kasbon_payments
   FOR INSERT WITH CHECK (
     EXISTS (SELECT 1 FROM profiles p JOIN employees e ON e.profile_id = p.id WHERE p.id = auth.uid() AND p.role = 'manager' AND e.outlet_id = employee_kasbon_payments.outlet_id)
   );
+DROP POLICY IF EXISTS "Manager update delete employee_kasbon_payments" ON employee_kasbon_payments;
 CREATE POLICY "Manager update delete employee_kasbon_payments" ON employee_kasbon_payments
   FOR ALL USING (
     EXISTS (SELECT 1 FROM profiles p JOIN employees e ON e.profile_id = p.id WHERE p.id = auth.uid() AND p.role = 'manager' AND e.outlet_id = employee_kasbon_payments.outlet_id)
   );
 
 -- Karyawan: baca dan tambah pembayaran kasbon outlet sendiri
+DROP POLICY IF EXISTS "Karyawan read employee_kasbon_payments outlet" ON employee_kasbon_payments;
 CREATE POLICY "Karyawan read employee_kasbon_payments outlet" ON employee_kasbon_payments
   FOR SELECT USING (
     outlet_id = (SELECT outlet_id FROM employees WHERE profile_id = auth.uid())
   );
+DROP POLICY IF EXISTS "Karyawan insert employee_kasbon_payments outlet" ON employee_kasbon_payments;
 CREATE POLICY "Karyawan insert employee_kasbon_payments outlet" ON employee_kasbon_payments
   FOR INSERT WITH CHECK (
     EXISTS (SELECT 1 FROM profiles p JOIN employees e ON e.profile_id = p.id WHERE p.id = auth.uid() AND p.role = 'karyawan' AND e.outlet_id = employee_kasbon_payments.outlet_id)
@@ -56,7 +62,8 @@ CREATE OR REPLACE FUNCTION public.pay_employee_kasbon(
   p_kasbon_id UUID,
   p_amount NUMERIC,
   p_payment_method TEXT DEFAULT 'tunai',
-  p_notes TEXT DEFAULT NULL
+  p_notes TEXT DEFAULT NULL,
+  p_created_at TIMESTAMPTZ DEFAULT NULL
 )
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -116,14 +123,16 @@ BEGIN
     employee_id,
     amount,
     payment_method,
-    notes
+    notes,
+    created_at
   ) VALUES (
     v_kasbon.outlet_id,
     v_kasbon.id,
     v_kasbon.employee_id,
     p_amount,
     p_payment_method,
-    NULLIF(TRIM(COALESCE(p_notes, '')), '')
+    NULLIF(TRIM(COALESCE(p_notes, '')), ''),
+    COALESCE(p_created_at, NOW())
   )
   RETURNING id INTO v_payment_id;
 
@@ -146,7 +155,8 @@ BEGIN
       amount,
       description,
       reference_type,
-      reference_id
+      reference_id,
+      created_at
     ) VALUES (
       v_kasbon.outlet_id,
       'in',
@@ -154,7 +164,8 @@ BEGIN
       p_amount,
       'Pembayaran Kasbon - ' || COALESCE(v_emp_nama, '-') || ' (' || v_method_label || ')',
       'employee_kasbon_payment',
-      v_payment_id
+      v_payment_id,
+      COALESCE(p_created_at, NOW())
     );
   END IF;
 
