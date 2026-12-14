@@ -21,7 +21,7 @@ type TxnItemRow = {
   unit_price: number
   discount: number
   total: number
-  products?: { id: string; name: string; sku: string; category_id: string; cost: number | null } | null
+  products?: { id: string; name: string; sku: string; category_id: string; cost: number | null; is_service?: boolean } | null
 }
 
 type TxnRow = {
@@ -155,12 +155,12 @@ export function ReportsPage() {
 
   /** Select lengkap (termasuk amount_paid, tip). Gagal jika kolom belum ada di DB. */
   function txnSelect() {
-    return 'id, transaction_number, created_at, payment_method, subtotal, discount, tax, total, cash_received, change, amount_paid, qris_amount, cash_amount, tip_amount, tip_recipient_employee_id, barber_id, employees!transactions_employee_id_fkey(nama), tip_recipient:employees!transactions_tip_recipient_employee_id_fkey(nama), transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, category_id, cost))'
+    return 'id, transaction_number, created_at, payment_method, subtotal, discount, tax, total, cash_received, change, amount_paid, qris_amount, cash_amount, tip_amount, tip_recipient_employee_id, barber_id, employees!transactions_employee_id_fkey(nama), tip_recipient:employees!transactions_tip_recipient_employee_id_fkey(nama), transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, category_id, cost, is_service))'
   }
 
   /** Select tanpa kolom tip/amount_paid — dipakai fallback jika schema belum punya kolom tersebut. */
   function txnSelectMinimal() {
-    return 'id, transaction_number, created_at, payment_method, subtotal, discount, tax, total, cash_received, change, barber_id, employees!transactions_employee_id_fkey(nama), transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, category_id, cost))'
+    return 'id, transaction_number, created_at, payment_method, subtotal, discount, tax, total, cash_received, change, barber_id, employees!transactions_employee_id_fkey(nama), transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, category_id, cost, is_service))'
   }
 
   async function fetchAccountingExtras(start: string, end: string, shiftDate?: string) {
@@ -1035,7 +1035,12 @@ export function ReportsPage() {
 
           {isBarbershop && filteredTxns.length > 0 && (
             <div className="card mt-4">
-              <h3 className="font-semibold text-lg mb-3">Rekap per Barber (bagi hasil)</h3>
+              <div className="mb-3">
+                <h3 className="font-semibold text-lg">Rekap per Barber (bagi hasil)</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400">
+                  Hanya menghitung item <strong>jasa barber</strong> (produk barang tidak masuk hitungan bagi hasil).
+                </p>
+              </div>
               <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead>
@@ -1043,7 +1048,7 @@ export function ReportsPage() {
                       <th className="text-left py-2">Barber</th>
                       <th className="text-right py-2">% Bagi hasil</th>
                       <th className="text-right py-2">Transaksi</th>
-                      <th className="text-right py-2">Total penjualan</th>
+                      <th className="text-right py-2">Penjualan Jasa</th>
                       <th className="text-right py-2">Total HPP</th>
                       <th className="text-right py-2">Keuntungan</th>
                       <th className="text-right py-2">Bagi hasil (Rp)</th>
@@ -1055,8 +1060,18 @@ export function ReportsPage() {
                       for (const t of filteredTxns) {
                         const bid = t.barber_id ?? '_tanpa_barber'
                         if (!byBarber[bid]) byBarber[bid] = { total: 0, totalCost: 0, count: 0 }
-                        byBarber[bid].total += getBersihTotal(t)
-                        byBarber[bid].totalCost += getTotalCost(t)
+                        const serviceItems = (t.transaction_items ?? []).filter((it) => it.products?.is_service === true)
+                        if (serviceItems.length === 0) continue
+                        const serviceRaw = serviceItems.reduce((s, it) => s + Number(it.total ?? 0), 0)
+                        const sub = Number(t.subtotal ?? 0)
+                        const discRatio = sub > 0 ? Math.min(1, serviceRaw / sub) : 0
+                        const serviceNet = Math.max(0, serviceRaw - Number(t.discount ?? 0) * discRatio)
+                        const serviceCost = serviceItems.reduce(
+                          (s, it) => s + Number(it.products?.cost ?? 0) * Number(it.qty ?? 0),
+                          0
+                        )
+                        byBarber[bid].total += serviceNet
+                        byBarber[bid].totalCost += serviceCost
                         byBarber[bid].count += 1
                       }
                       return Object.entries(byBarber)

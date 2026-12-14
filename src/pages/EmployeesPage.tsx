@@ -12,7 +12,7 @@ type TxnItemRow = {
   unit_price: number
   discount: number
   total: number
-  products?: { id: string; name: string; sku: string; cost: number | null } | null
+  products?: { id: string; name: string; sku: string; cost: number | null; is_service?: boolean } | null
 }
 
 type TxnRow = {
@@ -44,7 +44,7 @@ function BarberDetailModal({
   const [txns, setTxns] = useState<TxnRow[]>([])
   const [attendances, setAttendances] = useState<Attendance[]>([])
 
-  const txnSelect = 'id, created_at, subtotal, discount, tax, transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, cost))'
+  const txnSelect = 'id, created_at, subtotal, discount, tax, transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, cost, is_service))'
 
   useEffect(() => {
     if (!outletId || !employee.id) return
@@ -99,27 +99,39 @@ function BarberDetailModal({
     }
   }, [employee.id, attPeriod, attDate, attMonth])
 
-  const getBersihTotal = (t: TxnRow) => Number(t.subtotal ?? 0) - Number(t.discount ?? 0) + Number(t.tax ?? 0)
-  const getTotalCost = (t: TxnRow) =>
-    (t.transaction_items ?? []).reduce((sum, it) => sum + (Number(it.products?.cost ?? 0) * Number(it.qty)), 0)
+  const getServiceBersihTotal = (t: TxnRow) => {
+    const serviceItems = (t.transaction_items ?? []).filter((it) => it.products?.is_service === true)
+    if (serviceItems.length === 0) return 0
+    const serviceRaw = serviceItems.reduce((s, it) => s + Number(it.total ?? 0), 0)
+    const sub = Number(t.subtotal ?? 0)
+    const discRatio = sub > 0 ? Math.min(1, serviceRaw / sub) : 0
+    return Math.max(0, serviceRaw - Number(t.discount ?? 0) * discRatio)
+  }
+  const getServiceCost = (t: TxnRow) =>
+    (t.transaction_items ?? [])
+      .filter((it) => it.products?.is_service === true)
+      .reduce((sum, it) => sum + Number(it.products?.cost ?? 0) * Number(it.qty), 0)
 
   const totals = useMemo(() => {
-    const total = txns.reduce((s, t) => s + getBersihTotal(t), 0)
-    const totalCost = txns.reduce((s, t) => s + getTotalCost(t), 0)
+    const total = txns.reduce((s, t) => s + getServiceBersihTotal(t), 0)
+    const totalCost = txns.reduce((s, t) => s + getServiceCost(t), 0)
     const profit = total - totalCost
     const pct = employee.profit_share_percent ?? 0
     const bagiHasil = pct ? (profit * pct) / 100 : 0
-    return { total, totalCost, profit, bagiHasil, count: txns.length }
+    const serviceTxnCount = txns.filter((t) => (t.transaction_items ?? []).some((it) => it.products?.is_service === true)).length
+    return { total, totalCost, profit, bagiHasil, count: serviceTxnCount }
   }, [txns, employee.profit_share_percent])
 
   const grouped = useMemo(() => {
     if (period === 'day') return []
     const byKey: Record<string, { total: number; totalCost: number; count: number }> = {}
     for (const t of txns) {
+      const serviceItems = (t.transaction_items ?? []).filter((it) => it.products?.is_service === true)
+      if (serviceItems.length === 0) continue
       const key = period === 'month' ? t.created_at.slice(0, 10) : t.created_at.slice(0, 7)
       if (!byKey[key]) byKey[key] = { total: 0, totalCost: 0, count: 0 }
-      byKey[key].total += getBersihTotal(t)
-      byKey[key].totalCost += getTotalCost(t)
+      byKey[key].total += getServiceBersihTotal(t)
+      byKey[key].totalCost += getServiceCost(t)
       byKey[key].count += 1
     }
     return Object.entries(byKey)
@@ -131,6 +143,7 @@ function BarberDetailModal({
     const map: Record<string, { name: string; sku: string; qty: number; total: number }> = {}
     for (const t of txns) {
       for (const it of t.transaction_items ?? []) {
+        if (it.products?.is_service !== true) continue
         const id = it.product_id
         if (!map[id]) map[id] = { name: it.products?.name ?? '-', sku: it.products?.sku ?? '-', qty: 0, total: 0 }
         map[id].qty += Number(it.qty)
