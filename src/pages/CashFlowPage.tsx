@@ -37,6 +37,16 @@ export function CashFlowPage() {
   const [toDate, setToDate] = useState(() => localDateStr())
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({ type: 'in' as 'in' | 'out', category: 'lainnya' as CashFlowCategory, amount: '', description: '', employee_id: '' })
+  const [showTarikTunai, setShowTarikTunai] = useState(false)
+  const [tarikForm, setTarikForm] = useState({
+    customer_name: '',
+    employee_id: '',
+    amount: '',
+    admin_fee: '',
+    notes: '',
+    date: '',
+  })
+  const [tarikSubmitting, setTarikSubmitting] = useState(false)
   const [employees, setEmployees] = useState<Employee[]>([])
   const canAdd = profile?.role === 'super_admin' || profile?.role === 'manager' || profile?.role === 'karyawan'
 
@@ -110,6 +120,76 @@ export function CashFlowPage() {
     fetchFlows()
   }
 
+  async function handleTarikTunaiSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!outletId) return
+    const amount = Number(tarikForm.amount.replace(/\D/g, ''))
+    const adminFee = Number(tarikForm.admin_fee.replace(/\D/g, '')) || 0
+    if (!amount || amount <= 0) {
+      alert('Nominal tarik tunai harus lebih dari 0')
+      return
+    }
+    setTarikSubmitting(true)
+    try {
+      let activeShiftId: string | null = null
+      if (profile?.employee_id) {
+        const todayStr = localDateStr()
+        const { data: openShift } = await supabase
+          .from('shifts')
+          .select('id')
+          .eq('employee_id', profile.employee_id)
+          .eq('date', todayStr)
+          .eq('status', 'open')
+          .maybeSingle()
+        activeShiftId = openShift?.id ?? null
+      }
+
+      const empName = tarikForm.employee_id
+        ? employees.find((emp) => emp.id === tarikForm.employee_id)?.nama
+        : null
+      const who = tarikForm.customer_name.trim() || empName || 'Pelanggan'
+      const customCreatedAt = tarikForm.date ? new Date(tarikForm.date).toISOString() : undefined
+      const noteSuffix = tarikForm.notes.trim() ? ` (${tarikForm.notes.trim()})` : ''
+      const totalQrisIn = amount + adminFee
+
+      // 1. Pemasukan via QRIS
+      const { error: inErr } = await supabase.from('cash_flows').insert({
+        outlet_id: outletId,
+        shift_id: activeShiftId,
+        type: 'in',
+        category: 'tarik_tunai',
+        amount: totalQrisIn,
+        description: `Tarik Tunai QRIS Masuk - ${who}${adminFee > 0 ? ` (termasuk admin Rp ${adminFee.toLocaleString('id-ID')})` : ''}${noteSuffix}`,
+        reference_type: 'tarik_tunai_qris',
+        ...(tarikForm.employee_id ? { employee_id: tarikForm.employee_id } : {}),
+        ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
+      })
+      if (inErr) throw inErr
+
+      // 2. Pengeluaran uang tunai dari laci kasir
+      const { error: outErr } = await supabase.from('cash_flows').insert({
+        outlet_id: outletId,
+        shift_id: activeShiftId,
+        type: 'out',
+        category: 'tarik_tunai',
+        amount,
+        description: `Tarik Tunai Kas Keluar - ${who}${noteSuffix}`,
+        reference_type: 'tarik_tunai_cash',
+        ...(tarikForm.employee_id ? { employee_id: tarikForm.employee_id } : {}),
+        ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
+      })
+      if (outErr) throw outErr
+
+      setShowTarikTunai(false)
+      setTarikForm({ customer_name: '', employee_id: '', amount: '', admin_fee: '', notes: '', date: '' })
+      fetchFlows()
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Gagal menyimpan tarik tunai')
+    } finally {
+      setTarikSubmitting(false)
+    }
+  }
+
   const totalIn = flows.filter((f) => f.type === 'in').reduce((s, f) => s + Number(f.amount), 0)
   const totalOut = flows.filter((f) => f.type === 'out').reduce((s, f) => s + Number(f.amount), 0)
   const balance = totalIn - totalOut
@@ -155,7 +235,18 @@ export function CashFlowPage() {
         <span>s/d</span>
         <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} className="input w-40" />
         {canAdd && (
-          <button type="button" className="btn-primary" onClick={() => setShowForm(true)}>Tambah Pemasukan/Pengeluaran</button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-primary" onClick={() => setShowForm(true)}>
+              Tambah Pemasukan/Pengeluaran
+            </button>
+            <button
+              type="button"
+              className="btn-secondary border-violet-300 dark:border-violet-700 text-violet-700 dark:text-violet-300"
+              onClick={() => setShowTarikTunai(true)}
+            >
+              Tarik Tunai (QRIS → Tunai)
+            </button>
+          </div>
         )}
       </div>
       {showForm && (
@@ -201,6 +292,122 @@ export function CashFlowPage() {
             <button type="button" className="btn-secondary" onClick={() => setShowForm(false)}>Batal</button>
           </div>
         </form>
+      )}
+      {showTarikTunai && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="card w-full max-w-md bg-white dark:bg-gray-900 max-h-[90vh] overflow-y-auto">
+            <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Tarik Tunai (QRIS → Tunai)</h3>
+            <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+              Pelanggan/karyawan bayar via QRIS dan menerima uang tunai dari kasir. Sistem mencatat QRIS masuk dan kas tunai keluar otomatis.
+            </p>
+            <form onSubmit={handleTarikTunaiSubmit} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Nama Pelanggan / Penarik
+                </label>
+                <input
+                  type="text"
+                  value={tarikForm.customer_name}
+                  onChange={(e) => setTarikForm((f) => ({ ...f, customer_name: e.target.value }))}
+                  className="input mt-1"
+                  placeholder="Contoh: Budi (opsional)"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Atau Pilih Karyawan (Opsional)
+                </label>
+                <select
+                  value={tarikForm.employee_id}
+                  onChange={(e) => setTarikForm((f) => ({ ...f, employee_id: e.target.value }))}
+                  className="input mt-1"
+                >
+                  <option value="">Bukan karyawan / umum</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>{emp.nama}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Nominal Tunai Diberikan (Rp) *
+                </label>
+                <input
+                  type="text"
+                  value={tarikForm.amount}
+                  onChange={(e) => setTarikForm((f) => ({ ...f, amount: e.target.value.replace(/\D/g, '') }))}
+                  className="input mt-1"
+                  placeholder="100000"
+                  inputMode="numeric"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Biaya Admin / Jasa (Rp)
+                </label>
+                <input
+                  type="text"
+                  value={tarikForm.admin_fee}
+                  onChange={(e) => setTarikForm((f) => ({ ...f, admin_fee: e.target.value.replace(/\D/g, '') }))}
+                  className="input mt-1"
+                  placeholder="0 (opsional, misal 2000)"
+                  inputMode="numeric"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Tanggal & Jam (Opsional / Backdate)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={tarikForm.date}
+                  onChange={(e) => setTarikForm((f) => ({ ...f, date: e.target.value }))}
+                  className="input mt-1"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Keterangan</label>
+                <input
+                  type="text"
+                  value={tarikForm.notes}
+                  onChange={(e) => setTarikForm((f) => ({ ...f, notes: e.target.value }))}
+                  className="input mt-1"
+                  placeholder="Opsional"
+                />
+              </div>
+              <div className="rounded-lg bg-gray-50 dark:bg-gray-800 p-3 text-sm space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-gray-600 dark:text-gray-400">QRIS Masuk</span>
+                  <span className="font-medium text-emerald-600 tabular-nums">
+                    + Rp {((Number(tarikForm.amount) || 0) + (Number(tarikForm.admin_fee) || 0)).toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-gray-600 dark:text-gray-400">Kas Tunai Keluar</span>
+                  <span className="font-medium text-rose-600 tabular-nums">
+                    − Rp {(Number(tarikForm.amount) || 0).toLocaleString('id-ID')}
+                  </span>
+                </div>
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button type="submit" className="btn-primary flex-1" disabled={tarikSubmitting}>
+                  {tarikSubmitting ? 'Menyimpan...' : 'Simpan Tarik Tunai'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary flex-1"
+                  onClick={() => {
+                    setShowTarikTunai(false)
+                    setTarikForm({ customer_name: '', employee_id: '', amount: '', admin_fee: '', notes: '', date: '' })
+                  }}
+                >
+                  Batal
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
       {fetchError && (
         <p className="mt-4 text-sm text-red-600">Gagal memuat data: {fetchError}</p>
