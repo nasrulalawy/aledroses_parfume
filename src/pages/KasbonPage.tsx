@@ -41,6 +41,7 @@ export function KasbonPage() {
   const [editingKasbon, setEditingKasbon] = useState<KasbonWithEmployee | null>(null)
   const [editForm, setEditForm] = useState({ amount: '', notes: '', date: '' })
   const [editSubmitting, setEditSubmitting] = useState(false)
+  const [deletingId, setDeletingId] = useState<string | null>(null)
 
   const canAdd = profile?.role === 'super_admin' || profile?.role === 'manager' || profile?.role === 'karyawan'
 
@@ -257,6 +258,41 @@ export function KasbonPage() {
     }
   }
 
+  async function handleDeleteKasbon(k: KasbonWithEmployee) {
+    const nama = k.employees?.nama ?? '-'
+    const nominal = Number(k.amount).toLocaleString('id-ID')
+    if (!window.confirm(`Yakin hapus kasbon ${nama} sebesar Rp ${nominal}? Riwayat pembayaran & arus kas terkait juga akan dihapus.`)) {
+      return
+    }
+    setDeletingId(k.id)
+    try {
+      const { data, error } = await supabase.rpc('delete_employee_kasbon', {
+        p_kasbon_id: k.id,
+      })
+      if (error) {
+        if (error.message.includes('delete_employee_kasbon')) {
+          await supabase
+            .from('cash_flows')
+            .delete()
+            .eq('reference_type', 'employee_kasbon')
+            .eq('reference_id', k.id)
+          const { error: delErr } = await supabase.from('employee_kasbon').delete().eq('id', k.id)
+          if (delErr) throw delErr
+        } else {
+          throw error
+        }
+      } else {
+        const res = data as { ok?: boolean; error?: string } | null
+        if (!res?.ok) throw new Error(res?.error || 'Gagal menghapus kasbon')
+      }
+      await Promise.all([fetchKasbon(), fetchPayments()])
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Gagal menghapus kasbon')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
   const totalKasbon = list.reduce((s, k) => s + Number(k.amount), 0)
   const totalPaid = list.reduce((s, k) => s + Number(k.paid_amount ?? 0), 0)
   const totalRemaining = Math.max(0, totalKasbon - totalPaid)
@@ -386,6 +422,14 @@ export function KasbonPage() {
                             onClick={() => openEditModal(k)}
                           >
                             Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="text-xs py-1 px-2.5 rounded-lg border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-50"
+                            disabled={deletingId === k.id}
+                            onClick={() => void handleDeleteKasbon(k)}
+                          >
+                            {deletingId === k.id ? '...' : 'Hapus'}
                           </button>
                           {!isLunas && (
                             <button
