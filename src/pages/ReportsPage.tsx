@@ -50,6 +50,40 @@ type CategoryOption = { id: string; name: string }
 type ProductOption = { id: string; name: string; sku: string; category_id: string }
 type BarberOption = { id: string; nama: string; profit_share_percent?: number | null }
 
+type ShiftSummaryRow = {
+  id: string
+  date: string
+  open_cash: number
+  close_cash: number | null
+  expected_cash: number | null
+  discrepancy: number | null
+  opened_at: string
+  closed_at: string | null
+  status: 'open' | 'closed'
+  employees?: { nama: string } | null
+}
+
+type CashFlowSummaryRow = {
+  id: string
+  type: 'in' | 'out'
+  category: string
+  amount: number
+  description: string | null
+  created_at: string
+}
+
+const CASH_FLOW_CATEGORY_LABELS: Record<string, string> = {
+  penjualan: 'Penjualan',
+  modal_awal: 'Modal Awal',
+  pembelian: 'Pembelian / Kulakan',
+  gaji: 'Beban Gaji',
+  operasional: 'Beban Operasional',
+  kasbon_karyawan: 'Kasbon Karyawan',
+  tip: 'Tip Karyawan/Barber',
+  tarik_tunai: 'Tarik Tunai',
+  lainnya: 'Lainnya',
+}
+
 export function ReportsPage() {
   const { profile } = useAuthContext()
   const { outletId, outlet, isSuperAdmin } = useOutlet()
@@ -68,6 +102,8 @@ export function ReportsPage() {
   const [year, setYear] = useState(new Date().getFullYear().toString())
   const [loading, setLoading] = useState(true)
   const [txns, setTxns] = useState<TxnRow[]>([])
+  const [shifts, setShifts] = useState<ShiftSummaryRow[]>([])
+  const [cashFlows, setCashFlows] = useState<CashFlowSummaryRow[]>([])
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [categories, setCategories] = useState<CategoryOption[]>([])
   const [products, setProducts] = useState<ProductOption[]>([])
@@ -127,12 +163,44 @@ export function ReportsPage() {
     return 'id, transaction_number, created_at, payment_method, subtotal, discount, tax, total, cash_received, change, barber_id, employees!transactions_employee_id_fkey(nama), transaction_items(product_id, qty, unit_price, discount, total, products(id, name, sku, category_id, cost))'
   }
 
+  async function fetchAccountingExtras(start: string, end: string, shiftDate?: string) {
+    if (!outletId) return
+    const cfPromise = supabase
+      .from('cash_flows')
+      .select('id, type, category, amount, description, created_at')
+      .eq('outlet_id', outletId)
+      .gte('created_at', start)
+      .lte('created_at', end)
+      .order('created_at', { ascending: true })
+      .limit(5000)
+
+    const shiftPromise = shiftDate
+      ? supabase
+          .from('shifts')
+          .select('id, date, open_cash, close_cash, expected_cash, discrepancy, opened_at, closed_at, status, employees(nama)')
+          .eq('outlet_id', outletId)
+          .eq('date', shiftDate)
+          .order('opened_at', { ascending: true })
+      : supabase
+          .from('shifts')
+          .select('id, date, open_cash, close_cash, expected_cash, discrepancy, opened_at, closed_at, status, employees(nama)')
+          .eq('outlet_id', outletId)
+          .gte('date', start.slice(0, 10))
+          .lte('date', end.slice(0, 10))
+          .order('date', { ascending: true })
+
+    const [cfRes, shiftRes] = await Promise.all([cfPromise, shiftPromise])
+    setCashFlows((cfRes.data as CashFlowSummaryRow[]) ?? [])
+    setShifts((shiftRes.data as unknown as ShiftSummaryRow[]) ?? [])
+  }
+
   async function fetchDaily() {
     if (!outletId) return
     setLoading(true)
     setFetchError(null)
     const start = `${date}T00:00:00`
     const end = `${date}T23:59:59`
+    void fetchAccountingExtras(start, end, date)
     let q = supabase
       .from('transactions')
       .select(txnSelect())
@@ -173,6 +241,7 @@ export function ReportsPage() {
     const start = `${month}-01T00:00:00`
     const endOfMonth = new Date(parseInt(month.slice(0, 4), 10), parseInt(month.slice(5, 7), 10), 0)
     const end = `${month}-${String(endOfMonth.getDate()).padStart(2, '0')}T23:59:59`
+    void fetchAccountingExtras(start, end)
     let q = supabase
       .from('transactions')
       .select(txnSelect())
@@ -212,6 +281,7 @@ export function ReportsPage() {
     setFetchError(null)
     const start = `${year}-01-01T00:00:00`
     const end = `${year}-12-31T23:59:59`
+    void fetchAccountingExtras(start, end)
     let q = supabase
       .from('transactions')
       .select(txnSelect())
@@ -282,13 +352,168 @@ export function ReportsPage() {
     const byMethod = filteredTxns.reduce(
       (acc, t) => {
         const m = t.payment_method ?? 'other'
-        acc[m] = (acc[m] ?? 0) + getBersihTotal(t)
+        if (m === 'qris_cash') {
+          acc['cash'] = (acc['cash'] ?? 0) + Number(t.cash_amount ?? 0)
+          acc['qris'] = (acc['qris'] ?? 0) + Number(t.qris_amount ?? 0)
+        } else {
+          acc[m] = (acc[m] ?? 0) + getBersihTotal(t)
+        }
         return acc
       },
       {} as Record<string, number>
     )
-    return { subtotal, discount, tax, total, totalCost, profit, count: filteredTxns.length, byMethod }
+    const totalTip = filteredTxns.reduce((s, t) => s + Number(t.tip_amount ?? 0), 0)
+    return { subtotal, discount, tax, total, totalCost, profit, totalTip, count: filteredTxns.length, byMethod }
   }, [filteredTxns])
+
+  /** Data akuntansi: Laba Rugi, Arus Kas per kategori, & Rekap Shift */
+  const accounting = useMemo(() => {
+    const grossSales = totals.subtotal
+    const discount = totals.discount
+    const netSales = totals.subtotal - totals.discount
+    const taxCollected = totals.tax
+    const cogs = totals.totalCost
+    const grossProfit = netSales - cogs
+    const grossMarginPct = netSales > 0 ? (grossProfit / netSales) * 100 : 0
+
+    const expenseCategories = ['gaji', 'operasional', 'pembelian', 'lainnya']
+    const cfInByCat: Record<string, number> = {}
+    const cfOutByCat: Record<string, number> = {}
+    let totalCashIn = 0
+    let totalCashOut = 0
+
+    for (const cf of cashFlows) {
+      const amt = Number(cf.amount ?? 0)
+      if (cf.type === 'in') {
+        totalCashIn += amt
+        cfInByCat[cf.category] = (cfInByCat[cf.category] ?? 0) + amt
+      } else {
+        totalCashOut += amt
+        cfOutByCat[cf.category] = (cfOutByCat[cf.category] ?? 0) + amt
+      }
+    }
+
+    const totalOperatingExpense = expenseCategories.reduce((s, c) => s + (cfOutByCat[c] ?? 0), 0)
+    const netOperatingProfit = grossProfit - totalOperatingExpense
+    const netMarginPct = netSales > 0 ? (netOperatingProfit / netSales) * 100 : 0
+
+    const totalOpenCash = shifts.reduce((s, sh) => s + Number(sh.open_cash ?? 0), 0)
+    const totalCloseCash = shifts.reduce((s, sh) => s + (sh.close_cash != null ? Number(sh.close_cash) : 0), 0)
+    const totalExpectedCash = shifts.reduce((s, sh) => s + (sh.expected_cash != null ? Number(sh.expected_cash) : 0), 0)
+    const totalDiscrepancy = shifts.reduce((s, sh) => s + (sh.discrepancy != null ? Number(sh.discrepancy) : 0), 0)
+    const hasClosedShift = shifts.some((sh) => sh.status === 'closed')
+    const allClosed = shifts.length > 0 && shifts.every((sh) => sh.status === 'closed')
+    const earliestOpen = shifts.length > 0 ? shifts[0].opened_at : null
+    const closedTimes = shifts.map((sh) => sh.closed_at).filter((v): v is string => !!v).sort()
+    const latestClose = closedTimes.length > 0 ? closedTimes[closedTimes.length - 1] : null
+    const estimatedCurrentCash = totalOpenCash + (totals.byMethod['cash'] ?? 0) - totalCashOut
+
+    return {
+      grossSales,
+      discount,
+      netSales,
+      taxCollected,
+      cogs,
+      grossProfit,
+      grossMarginPct,
+      cfInByCat,
+      cfOutByCat,
+      totalCashIn,
+      totalCashOut,
+      netCashFlow: totalCashIn - totalCashOut,
+      totalOperatingExpense,
+      netOperatingProfit,
+      netMarginPct,
+      totalOpenCash,
+      totalCloseCash,
+      totalExpectedCash,
+      totalDiscrepancy,
+      hasClosedShift,
+      allClosed,
+      earliestOpen,
+      latestClose,
+      estimatedCurrentCash,
+    }
+  }, [totals, cashFlows, shifts])
+
+  /** Rekap penjualan & margin per produk/jasa */
+  const productSummary = useMemo(() => {
+    const map: Record<string, { id: string; name: string; sku: string; qty: number; revenue: number; cost: number }> = {}
+    for (const t of filteredTxns) {
+      for (const it of t.transaction_items ?? []) {
+        const pid = it.product_id
+        if (!pid) continue
+        if (!map[pid]) {
+          map[pid] = {
+            id: pid,
+            name: it.products?.name ?? '-',
+            sku: it.products?.sku ?? '-',
+            qty: 0,
+            revenue: 0,
+            cost: 0,
+          }
+        }
+        const q = Number(it.qty ?? 0)
+        map[pid].qty += q
+        map[pid].revenue += Number(it.total ?? 0)
+        map[pid].cost += Number(it.products?.cost ?? 0) * q
+      }
+    }
+    return Object.values(map)
+      .map((r) => ({
+        ...r,
+        profit: r.revenue - r.cost,
+        marginPct: r.revenue > 0 ? ((r.revenue - r.cost) / r.revenue) * 100 : 0,
+      }))
+      .sort((a, b) => b.revenue - a.revenue)
+  }, [filteredTxns])
+
+  function exportCSV() {
+    const escapeCsv = (val: string | number) => `"${String(val).replace(/"/g, '""')}"`
+    const rows: string[] = []
+    const periodLabel = effectivePeriod === 'day' ? date : effectivePeriod === 'month' ? month : year
+    rows.push(['LAPORAN AKUNTANSI & PENJUALAN', outlet?.name ?? ''].map(escapeCsv).join(','))
+    rows.push(['Periode', periodLabel].map(escapeCsv).join(','))
+    rows.push('')
+    rows.push(['RINGKASAN LABA RUGI (INCOME STATEMENT)', 'Nominal (Rp)'].map(escapeCsv).join(','))
+    rows.push(['Penjualan Kotor (Gross Sales)', accounting.grossSales].map(escapeCsv).join(','))
+    rows.push(['Diskon Penjualan', -accounting.discount].map(escapeCsv).join(','))
+    rows.push(['Penjualan Bersih (Net Sales)', accounting.netSales].map(escapeCsv).join(','))
+    rows.push(['Harga Pokok Penjualan (HPP)', -accounting.cogs].map(escapeCsv).join(','))
+    rows.push(['Laba Kotor (Gross Profit)', accounting.grossProfit].map(escapeCsv).join(','))
+    rows.push(['Beban Operasional (Gaji/Operasional/Pembelian/Lainnya)', -accounting.totalOperatingExpense].map(escapeCsv).join(','))
+    rows.push(['Laba Bersih Operasional (Net Profit)', accounting.netOperatingProfit].map(escapeCsv).join(','))
+    rows.push('')
+    rows.push(['DAFTAR TRANSAKSI'].map(escapeCsv).join(','))
+    rows.push(['No. Transaksi', 'Waktu', 'Kasir', 'Barber', 'Produk', 'Metode', 'Subtotal', 'Diskon', 'Pajak', 'Total', 'HPP', 'Laba'].map(escapeCsv).join(','))
+    for (const t of filteredTxns) {
+      const prodStr = (t.transaction_items ?? []).map((i) => `${i.products?.name ?? '-'} x${i.qty}`).join('; ')
+      const barberName = t.barber_id ? (barbers.find((b) => b.id === t.barber_id)?.nama ?? '-') : '-'
+      const bersih = getBersihTotal(t)
+      const hpp = getTotalCost(t)
+      rows.push([
+        t.transaction_number,
+        new Date(t.created_at).toLocaleString('id-ID'),
+        t.employees?.nama ?? '-',
+        barberName,
+        prodStr || '-',
+        t.payment_method === 'qris_cash' ? 'QRIS + Tunai' : t.payment_method,
+        Number(t.subtotal ?? 0),
+        Number(t.discount ?? 0),
+        Number(t.tax ?? 0),
+        bersih,
+        hpp,
+        bersih - hpp,
+      ].map(escapeCsv).join(','))
+    }
+    const blob = new Blob(['\uFEFF' + rows.join('\n')], { type: 'text/csv;charset=utf-8;' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `laporan-${periodLabel}.csv`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
 
   /** Total penjualan per produk oleh barber terpilih (hanya bermakna saat filter by barber aktif) */
   const barberProductTotals = useMemo(() => {
@@ -480,9 +705,19 @@ export function ReportsPage() {
         <div className="mt-4">Memuat...</div>
       ) : (
         <div className="card mt-4">
-          <h3 className="font-semibold text-lg">
-            {effectivePeriod === 'day' ? `Laporan Harian - ${date}` : effectivePeriod === 'month' ? `Laporan Bulanan - ${month}` : `Laporan Tahunan - ${year}`}
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="font-semibold text-lg">
+              {effectivePeriod === 'day' ? `Laporan Harian - ${date}` : effectivePeriod === 'month' ? `Laporan Bulanan - ${month}` : `Laporan Tahunan - ${year}`}
+            </h3>
+            <div className="flex items-center gap-2 print:hidden">
+              <button type="button" className="btn-secondary text-sm py-1.5 px-3" onClick={exportCSV}>
+                Export CSV (Excel)
+              </button>
+              <button type="button" className="btn-secondary text-sm py-1.5 px-3" onClick={() => window.print()}>
+                Cetak / PDF
+              </button>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 mt-4">
             <div className="card">
@@ -532,6 +767,234 @@ export function ReportsPage() {
               <p className="text-xl font-bold text-violet-700 dark:text-violet-400">Rp {(totals.byMethod['qris'] ?? 0).toLocaleString('id-ID')}</p>
             </div>
           </div>
+
+          {effectivePeriod === 'day' && (
+            <div className="card mt-4 border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50/40 dark:bg-emerald-950/20">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h4 className="font-semibold text-base text-gray-900 dark:text-white">
+                  Ringkasan Kas & Jam Shift Hari Ini ({date})
+                </h4>
+                <span className="text-xs text-gray-500 dark:text-gray-400">
+                  {shifts.length === 0 ? 'Belum ada shift tercatat' : `${shifts.length} shift tercatat`}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-sm">
+                <div className="p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Waktu Buka Shift</p>
+                  <p className="font-semibold text-gray-900 dark:text-white mt-0.5">
+                    {accounting.earliestOpen
+                      ? new Date(accounting.earliestOpen).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+                      : '-'}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Waktu Tutup Shift</p>
+                  <p className="font-semibold text-gray-900 dark:text-white mt-0.5">
+                    {shifts.length === 0
+                      ? '-'
+                      : accounting.allClosed && accounting.latestClose
+                      ? new Date(accounting.latestClose).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
+                      : 'Masih Aktif'}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Modal Awal Kas</p>
+                  <p className="font-semibold tabular-nums mt-0.5">
+                    Rp {accounting.totalOpenCash.toLocaleString('id-ID')}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">
+                    {accounting.hasClosedShift ? 'Kas Akhir (Aktual Laci)' : 'Estimasi Kas Laci'}
+                  </p>
+                  <p className="font-bold text-emerald-700 dark:text-emerald-400 tabular-nums mt-0.5">
+                    Rp {(accounting.hasClosedShift ? accounting.totalCloseCash : accounting.estimatedCurrentCash).toLocaleString('id-ID')}
+                  </p>
+                </div>
+                <div className="p-3 rounded-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Selisih Kas (Tutup Shift)</p>
+                  <p className={`font-semibold tabular-nums mt-0.5 ${
+                    !accounting.hasClosedShift
+                      ? 'text-gray-500'
+                      : accounting.totalDiscrepancy === 0
+                      ? 'text-emerald-600'
+                      : 'text-red-600'
+                  }`}>
+                    {accounting.hasClosedShift ? `Rp ${accounting.totalDiscrepancy.toLocaleString('id-ID')}` : '-'}
+                  </p>
+                </div>
+              </div>
+              {shifts.length > 0 && (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-gray-200 dark:border-gray-700 text-gray-500">
+                        <th className="text-left py-1.5 px-2">Kasir</th>
+                        <th className="text-left py-1.5 px-2">Buka</th>
+                        <th className="text-left py-1.5 px-2">Tutup</th>
+                        <th className="text-right py-1.5 px-2">Modal Awal</th>
+                        <th className="text-right py-1.5 px-2">Kas Diharapkan</th>
+                        <th className="text-right py-1.5 px-2">Kas Laci</th>
+                        <th className="text-right py-1.5 px-2">Selisih</th>
+                        <th className="text-center py-1.5 px-2">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {shifts.map((sh) => (
+                        <tr key={sh.id} className="border-b border-gray-100 dark:border-gray-800 last:border-0">
+                          <td className="py-1.5 px-2 font-medium">{sh.employees?.nama ?? '-'}</td>
+                          <td className="py-1.5 px-2">{new Date(sh.opened_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}</td>
+                          <td className="py-1.5 px-2">{sh.closed_at ? new Date(sh.closed_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '-'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">Rp {Number(sh.open_cash).toLocaleString('id-ID')}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{sh.expected_cash != null ? `Rp ${Number(sh.expected_cash).toLocaleString('id-ID')}` : '-'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{sh.close_cash != null ? `Rp ${Number(sh.close_cash).toLocaleString('id-ID')}` : '-'}</td>
+                          <td className="py-1.5 px-2 text-right tabular-nums">{sh.discrepancy != null ? `Rp ${Number(sh.discrepancy).toLocaleString('id-ID')}` : '-'}</td>
+                          <td className="py-1.5 px-2 text-center">
+                            <span className={sh.status === 'open' ? 'text-amber-600 font-medium' : 'text-emerald-600'}>
+                              {sh.status === 'open' ? 'Aktif' : 'Tutup'}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
+            <div className="card">
+              <h4 className="font-semibold text-base text-gray-900 dark:text-white mb-3">
+                Laporan Laba Rugi (Income Statement)
+              </h4>
+              <div className="space-y-1.5 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-gray-600 dark:text-gray-400">Penjualan Kotor (Gross Sales)</span>
+                  <span className="tabular-nums font-medium">Rp {accounting.grossSales.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-rose-600 dark:text-rose-400">
+                  <span>(−) Diskon Penjualan</span>
+                  <span className="tabular-nums">− Rp {accounting.discount.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between font-semibold border-t border-gray-200 dark:border-gray-700 pt-1.5">
+                  <span>Penjualan Bersih (Net Sales)</span>
+                  <span className="tabular-nums">Rp {accounting.netSales.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                  <span>(−) Harga Pokok Penjualan (HPP / COGS)</span>
+                  <span className="tabular-nums">− Rp {accounting.cogs.toLocaleString('id-ID')}</span>
+                </div>
+                <div className="flex justify-between font-semibold border-t border-gray-200 dark:border-gray-700 pt-1.5">
+                  <span>Laba Kotor (Gross Profit) · {accounting.grossMarginPct.toFixed(1)}%</span>
+                  <span className="tabular-nums text-emerald-700 dark:text-emerald-400">
+                    Rp {accounting.grossProfit.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                <div className="pt-2 text-xs font-semibold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                  Beban Operasional & Pengeluaran
+                </div>
+                {(['gaji', 'operasional', 'pembelian', 'lainnya'] as const).map((cat) => (
+                  <div key={cat} className="flex justify-between text-gray-700 dark:text-gray-300 pl-2">
+                    <span>{CASH_FLOW_CATEGORY_LABELS[cat]}</span>
+                    <span className="tabular-nums">− Rp {(accounting.cfOutByCat[cat] ?? 0).toLocaleString('id-ID')}</span>
+                  </div>
+                ))}
+                <div className="flex justify-between font-bold text-base border-t-2 border-gray-300 dark:border-gray-600 pt-2 mt-2">
+                  <span>Laba Bersih Operasional · {accounting.netMarginPct.toFixed(1)}%</span>
+                  <span className={`tabular-nums ${accounting.netOperatingProfit >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600'}`}>
+                    Rp {accounting.netOperatingProfit.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                {accounting.taxCollected > 0 && (
+                  <div className="flex justify-between text-xs text-gray-500 pt-1">
+                    <span>Pajak Dipungut (Terpisah dari Laba)</span>
+                    <span className="tabular-nums">Rp {accounting.taxCollected.toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="card">
+              <h4 className="font-semibold text-base text-gray-900 dark:text-white mb-3">
+                Rekonsiliasi Arus Kas (Cash Flow)
+              </h4>
+              <div className="space-y-1.5 text-sm">
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-medium">
+                  <span>Total Kas Masuk (Inflow)</span>
+                  <span className="tabular-nums">+ Rp {accounting.totalCashIn.toLocaleString('id-ID')}</span>
+                </div>
+                {Object.entries(accounting.cfInByCat).map(([cat, amt]) => (
+                  <div key={`in-${cat}`} className="flex justify-between text-xs text-gray-600 dark:text-gray-400 pl-3">
+                    <span>{CASH_FLOW_CATEGORY_LABELS[cat] ?? cat}</span>
+                    <span className="tabular-nums">Rp {amt.toLocaleString('id-ID')}</span>
+                  </div>
+                ))}
+                <div className="flex justify-between text-rose-600 dark:text-rose-400 font-medium pt-2">
+                  <span>Total Kas Keluar (Outflow)</span>
+                  <span className="tabular-nums">− Rp {accounting.totalCashOut.toLocaleString('id-ID')}</span>
+                </div>
+                {Object.entries(accounting.cfOutByCat).map(([cat, amt]) => (
+                  <div key={`out-${cat}`} className="flex justify-between text-xs text-gray-600 dark:text-gray-400 pl-3">
+                    <span>{CASH_FLOW_CATEGORY_LABELS[cat] ?? cat}</span>
+                    <span className="tabular-nums">Rp {amt.toLocaleString('id-ID')}</span>
+                  </div>
+                ))}
+                <div className="flex justify-between font-bold text-base border-t-2 border-gray-300 dark:border-gray-600 pt-2 mt-2">
+                  <span>Arus Kas Bersih (Net Cash Flow)</span>
+                  <span className={`tabular-nums ${accounting.netCashFlow >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600'}`}>
+                    Rp {accounting.netCashFlow.toLocaleString('id-ID')}
+                  </span>
+                </div>
+                {totals.totalTip > 0 && (
+                  <div className="flex justify-between text-xs text-amber-700 dark:text-amber-300 pt-1">
+                    <span>Total Tip Diterima Karyawan/Barber</span>
+                    <span className="tabular-nums">Rp {totals.totalTip.toLocaleString('id-ID')}</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {productSummary.length > 0 && (
+            <div className="card mt-4">
+              <h4 className="font-semibold text-base text-gray-900 dark:text-white mb-3">
+                Rekap Penjualan & Margin per Produk / Jasa
+              </h4>
+              <div className="overflow-x-auto max-h-80">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-gray-200 dark:border-gray-600">
+                      <th className="text-left py-2 px-2">Produk / Jasa</th>
+                      <th className="text-left py-2 px-2">SKU</th>
+                      <th className="text-right py-2 px-2">Qty</th>
+                      <th className="text-right py-2 px-2">Penjualan</th>
+                      <th className="text-right py-2 px-2">HPP</th>
+                      <th className="text-right py-2 px-2">Laba Kotor</th>
+                      <th className="text-right py-2 px-2">Margin</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {productSummary.map((p) => (
+                      <tr key={p.id} className="border-b border-gray-100 dark:border-gray-800">
+                        <td className="py-2 px-2 font-medium">{p.name}</td>
+                        <td className="py-2 px-2 text-gray-500">{p.sku}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">{p.qty}</td>
+                        <td className="py-2 px-2 text-right tabular-nums">Rp {p.revenue.toLocaleString('id-ID')}</td>
+                        <td className="py-2 px-2 text-right tabular-nums text-amber-700 dark:text-amber-400">
+                          Rp {p.cost.toLocaleString('id-ID')}
+                        </td>
+                        <td className="py-2 px-2 text-right tabular-nums font-medium text-emerald-700 dark:text-emerald-400">
+                          Rp {p.profit.toLocaleString('id-ID')}
+                        </td>
+                        <td className="py-2 px-2 text-right tabular-nums">{p.marginPct.toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {effectivePeriod !== 'day' && (
             <div className="card mt-4 overflow-x-auto">

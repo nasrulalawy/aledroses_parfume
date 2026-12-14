@@ -38,6 +38,10 @@ export function KasbonPage() {
   }>({ amount: '', payment_method: 'tunai', notes: '', date: '' })
   const [paySubmitting, setPaySubmitting] = useState(false)
 
+  const [editingKasbon, setEditingKasbon] = useState<KasbonWithEmployee | null>(null)
+  const [editForm, setEditForm] = useState({ amount: '', notes: '', date: '' })
+  const [editSubmitting, setEditSubmitting] = useState(false)
+
   const canAdd = profile?.role === 'super_admin' || profile?.role === 'manager' || profile?.role === 'karyawan'
 
   useEffect(() => {
@@ -182,6 +186,77 @@ export function KasbonPage() {
     }
   }
 
+  function openEditModal(k: KasbonWithEmployee) {
+    const d = new Date(k.created_at)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    const localDatetime = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+    setEditingKasbon(k)
+    setEditForm({
+      amount: String(Math.round(Number(k.amount) || 0)),
+      notes: k.notes ?? '',
+      date: localDatetime,
+    })
+  }
+
+  async function handleEditSubmit(e: React.FormEvent) {
+    e.preventDefault()
+    if (!editingKasbon) return
+    const amount = Number(editForm.amount.replace(/\D/g, ''))
+    const paid = Number(editingKasbon.paid_amount ?? 0)
+    if (!amount || amount <= 0) {
+      alert('Nominal kasbon harus lebih dari 0')
+      return
+    }
+    if (amount < paid) {
+      alert(`Nominal tidak boleh lebih kecil dari jumlah yang sudah dibayar (Rp ${paid.toLocaleString('id-ID')})`)
+      return
+    }
+    setEditSubmitting(true)
+    try {
+      const customCreatedAt = editForm.date ? new Date(editForm.date).toISOString() : null
+      const { data, error } = await supabase.rpc('update_employee_kasbon', {
+        p_kasbon_id: editingKasbon.id,
+        p_amount: amount,
+        p_notes: editForm.notes.trim() || null,
+        ...(customCreatedAt ? { p_created_at: customCreatedAt } : {}),
+      })
+      if (error) {
+        // Fallback jika RPC update_employee_kasbon belum dijalankan di DB
+        if (error.message.includes('update_employee_kasbon')) {
+          const { error: upErr } = await supabase
+            .from('employee_kasbon')
+            .update({
+              amount,
+              notes: editForm.notes.trim() || null,
+              ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
+            })
+            .eq('id', editingKasbon.id)
+          if (upErr) throw upErr
+          await supabase
+            .from('cash_flows')
+            .update({
+              amount,
+              ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
+            })
+            .eq('reference_type', 'employee_kasbon')
+            .eq('reference_id', editingKasbon.id)
+        } else {
+          throw error
+        }
+      } else {
+        const res = data as { ok?: boolean; error?: string } | null
+        if (!res?.ok) throw new Error(res?.error || 'Gagal memperbarui kasbon')
+      }
+      setEditingKasbon(null)
+      setEditForm({ amount: '', notes: '', date: '' })
+      await fetchKasbon()
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Gagal memperbarui kasbon')
+    } finally {
+      setEditSubmitting(false)
+    }
+  }
+
   const totalKasbon = list.reduce((s, k) => s + Number(k.amount), 0)
   const totalPaid = list.reduce((s, k) => s + Number(k.paid_amount ?? 0), 0)
   const totalRemaining = Math.max(0, totalKasbon - totalPaid)
@@ -304,8 +379,15 @@ export function KasbonPage() {
                       </td>
                       <td className="py-3 px-2 text-gray-600 dark:text-gray-400">{k.notes ?? '-'}</td>
                       {canAdd && (
-                        <td className="py-3 px-2 text-right">
-                          {!isLunas ? (
+                        <td className="py-3 px-2 text-right space-x-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            className="btn-secondary text-xs py-1 px-2.5"
+                            onClick={() => openEditModal(k)}
+                          >
+                            Edit
+                          </button>
+                          {!isLunas && (
                             <button
                               type="button"
                               className="btn-primary text-xs py-1 px-2.5"
@@ -313,8 +395,6 @@ export function KasbonPage() {
                             >
                               Bayar
                             </button>
-                          ) : (
-                            <span className="text-xs text-gray-400">-</span>
                           )}
                         </td>
                       )}
@@ -464,6 +544,70 @@ export function KasbonPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {editingKasbon && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="card w-full max-w-md bg-white dark:bg-gray-900">
+            <h3 className="text-lg font-semibold text-gray-900 dark:text-white">Edit Kasbon Karyawan</h3>
+            <p className="text-sm text-gray-600 dark:text-gray-400 mt-1">
+              Karyawan: <span className="font-medium text-gray-900 dark:text-white">{editingKasbon.employees?.nama ?? '-'}</span>
+              {Number(editingKasbon.paid_amount ?? 0) > 0 && (
+                <> · Sudah dibayar: Rp {Number(editingKasbon.paid_amount).toLocaleString('id-ID')}</>
+              )}
+            </p>
+            <form onSubmit={handleEditSubmit} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Nominal (Rp) *</label>
+                <input
+                  type="text"
+                  value={editForm.amount}
+                  onChange={(e) => setEditForm((f) => ({ ...f, amount: e.target.value.replace(/\D/g, '') }))}
+                  className="input mt-1"
+                  placeholder="0"
+                  inputMode="numeric"
+                  required
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">
+                  Tanggal & Jam (Backdate)
+                </label>
+                <input
+                  type="datetime-local"
+                  value={editForm.date}
+                  onChange={(e) => setEditForm((f) => ({ ...f, date: e.target.value }))}
+                  className="input mt-1"
+                />
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300">Keterangan</label>
+                <input
+                  type="text"
+                  value={editForm.notes}
+                  onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))}
+                  className="input mt-1"
+                  placeholder="Opsional"
+                />
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button type="submit" className="btn-primary" disabled={editSubmitting}>
+                  {editSubmitting ? 'Menyimpan...' : 'Simpan Perubahan'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setEditingKasbon(null)
+                    setEditForm({ amount: '', notes: '', date: '' })
+                  }}
+                >
+                  Batal
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

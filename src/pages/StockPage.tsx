@@ -22,7 +22,7 @@ export function StockPage() {
   const [movements, setMovements] = useState<MovementRow[]>([])
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
-  const [form, setForm] = useState({ product_id: '', quantity: '', unit_cost: '', notes: '' })
+  const [form, setForm] = useState({ product_id: '', quantity: '', unit_cost: '', notes: '', date: '' })
   const [productSearch, setProductSearch] = useState('')
   const [productDropdownOpen, setProductDropdownOpen] = useState(false)
   const productInputRef = useRef<HTMLDivElement>(null)
@@ -81,19 +81,35 @@ export function StockPage() {
       return
     }
     setSubmitting(true)
-    const { error: rpcError } = await supabase.rpc('record_stock_in', {
+    const customCreatedAt = form.date ? new Date(form.date).toISOString() : null
+    let { data: movementId, error: rpcError } = await supabase.rpc('record_stock_in', {
       p_outlet_id: outletId,
       p_product_id: form.product_id,
       p_quantity: qty,
       p_unit_cost: form.unit_cost ? Number(form.unit_cost) : null,
       p_notes: form.notes || null,
+      ...(customCreatedAt ? { p_created_at: customCreatedAt } : {}),
     })
+    if (rpcError && customCreatedAt && rpcError.message.includes('p_created_at')) {
+      const retry = await supabase.rpc('record_stock_in', {
+        p_outlet_id: outletId,
+        p_product_id: form.product_id,
+        p_quantity: qty,
+        p_unit_cost: form.unit_cost ? Number(form.unit_cost) : null,
+        p_notes: form.notes || null,
+      })
+      movementId = retry.data
+      rpcError = retry.error
+      if (!rpcError && movementId) {
+        await supabase.from('stock_movements').update({ created_at: customCreatedAt }).eq('id', movementId)
+      }
+    }
     setSubmitting(false)
     if (rpcError) {
       setError(rpcError.message)
       return
     }
-    setForm({ product_id: '', quantity: '', unit_cost: '', notes: '' })
+    setForm({ product_id: '', quantity: '', unit_cost: '', notes: '', date: '' })
     setProductSearch('')
     await Promise.all([fetchProducts(), fetchMovements()])
   }
@@ -123,7 +139,7 @@ export function StockPage() {
         Catat barang masuk. HPP produk dihitung otomatis dengan <strong>metode rata-rata</strong> (weighted average).
       </p>
 
-      <form onSubmit={handleSubmit} className="card mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
+      <form onSubmit={handleSubmit} className="card mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-6 gap-4">
         <div className="relative" ref={productInputRef}>
           <label className="block text-sm font-medium mb-1">Produk</label>
           <input
@@ -191,6 +207,15 @@ export function StockPage() {
             onChange={(e) => setForm((f) => ({ ...f, unit_cost: e.target.value }))}
             className="input"
             placeholder="Untuk hitung HPP rata-rata"
+          />
+        </div>
+        <div>
+          <label className="block text-sm font-medium mb-1">Tanggal & Jam (Backdate)</label>
+          <input
+            type="datetime-local"
+            value={form.date}
+            onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))}
+            className="input"
           />
         </div>
         <div>
