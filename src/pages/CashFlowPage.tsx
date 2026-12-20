@@ -60,6 +60,7 @@ export function CashFlowPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [employees, setEmployees] = useState<Employee[]>([])
   const canAdd = profile?.role === 'super_admin' || profile?.role === 'manager' || profile?.role === 'karyawan'
+  const canEditDelete = profile?.role === 'super_admin'
 
   useEffect(() => {
     if (!outletId && !isSuperAdmin) return
@@ -529,13 +530,13 @@ export function CashFlowPage() {
               <th className="text-right py-2">Nominal</th>
               <th className="text-left py-2">Keterangan</th>
               <th className="text-left py-2">Karyawan</th>
-              {canAdd && <th className="text-right py-2">Aksi</th>}
+              {canEditDelete && <th className="text-right py-2">Aksi</th>}
             </tr>
           </thead>
           <tbody>
             {flows.length === 0 && (
               <tr>
-                <td colSpan={canAdd ? 7 : 6} className="py-6 text-center text-gray-500">
+                <td colSpan={canEditDelete ? 7 : 6} className="py-6 text-center text-gray-500">
                   Tidak ada arus kas pada periode {fromDate} s/d {toDate}. Ubah rentang tanggal atau tambah pemasukan/pengeluaran.
                 </td>
               </tr>
@@ -550,7 +551,7 @@ export function CashFlowPage() {
                 </td>
                 <td className="py-2">{f.description || '-'}</td>
                 <td className="py-2">{(f as FlowWithEmployee).employees?.nama ?? '-'}</td>
-                {canAdd && (
+                {canEditDelete && (
                   <td className="py-2 text-right space-x-1.5 whitespace-nowrap">
                     <button
                       type="button"
