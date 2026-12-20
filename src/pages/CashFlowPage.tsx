@@ -36,7 +36,7 @@ export function CashFlowPage() {
   const [fromDate, setFromDate] = useState(monthStartLocal)
   const [toDate, setToDate] = useState(() => localDateStr())
   const [showForm, setShowForm] = useState(false)
-  const [form, setForm] = useState({ type: 'in' as 'in' | 'out', category: 'lainnya' as CashFlowCategory, amount: '', description: '', employee_id: '' })
+  const [form, setForm] = useState({ type: 'in' as 'in' | 'out', category: 'lainnya' as CashFlowCategory, amount: '', description: '', employee_id: '', date: '' })
   const [showTarikTunai, setShowTarikTunai] = useState(false)
   const [tarikForm, setTarikForm] = useState({
     customer_name: '',
@@ -107,16 +107,29 @@ export function CashFlowPage() {
       alert('Pilih karyawan yang menarik tunai')
       return
     }
-    await supabase.from('cash_flows').insert({
+    const customCreatedAt = form.date ? new Date(form.date).toISOString() : undefined
+    const payload = {
       outlet_id: outletId,
       type: form.type,
       category: form.category,
       amount,
       description: form.description || null,
-      employee_id: form.category === 'tarik_tunai' && form.employee_id ? form.employee_id : null,
+      ...(customCreatedAt ? { created_at: customCreatedAt } : {}),
+    }
+    let { error } = await supabase.from('cash_flows').insert({
+      ...payload,
+      ...(form.category === 'tarik_tunai' && form.employee_id ? { employee_id: form.employee_id } : {}),
     })
+    if (error && error.message.includes('employee_id')) {
+      const retry = await supabase.from('cash_flows').insert(payload)
+      error = retry.error
+    }
+    if (error) {
+      alert(error.message)
+      return
+    }
     setShowForm(false)
-    setForm({ type: 'in', category: 'lainnya', amount: '', description: '', employee_id: '' })
+    setForm({ type: 'in', category: 'lainnya', amount: '', description: '', employee_id: '', date: '' })
     fetchFlows()
   }
 
@@ -250,7 +263,7 @@ export function CashFlowPage() {
         )}
       </div>
       {showForm && (
-        <form onSubmit={handleSubmit} className="card mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <form onSubmit={handleSubmit} className="card mt-4 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
           <div>
             <label className="block text-sm font-medium mb-1">Tipe</label>
             <select value={form.type} onChange={(e) => setForm((f) => ({ ...f, type: e.target.value as 'in' | 'out' }))} className="input">
@@ -270,6 +283,11 @@ export function CashFlowPage() {
           <div>
             <label className="block text-sm font-medium mb-1">Nominal</label>
             <input type="number" min={0} step={0.01} value={form.amount} onChange={(e) => setForm((f) => ({ ...f, amount: e.target.value }))} className="input" required />
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Tanggal & Jam (Backdate)</label>
+            <input type="datetime-local" value={form.date} onChange={(e) => setForm((f) => ({ ...f, date: e.target.value }))} className="input" />
+            <p className="text-xs text-gray-500 mt-0.5">Kosongkan = waktu saat ini</p>
           </div>
           <div>
             <label className="block text-sm font-medium mb-1">Keterangan</label>
